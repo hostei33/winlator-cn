@@ -364,7 +364,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             if (winHandler != null && clipboardManager != null && clipboardManager.hasPrimaryClip()) {
                 ClipData primaryClip = clipboardManager.getPrimaryClip();
                 if (primaryClip != null && primaryClip.getItemCount() > 0) {
-                    winHandler.setClipboardData(primaryClip.getItemAt(0).getText().toString());
+                    // 图片、URI 等非文本剪贴板项 getText() 返回 null，直接 toString 会空指针
+                    CharSequence text = primaryClip.getItemAt(0).getText();
+                    if (text != null) winHandler.setClipboardData(text.toString());
                 }
             }
         }
