@@ -98,32 +98,30 @@ public abstract class TarCompressorUtils {
         }
     }
 
-    private static void addFile(ArchiveOutputStream tar, File file, String entryName, AtomicLong doneRef, long totalSize, OnProgressListener listener, FileFilter filter) {
+    private static void addFile(ArchiveOutputStream tar, File file, String entryName, AtomicLong doneRef, long totalSize, OnProgressListener listener, FileFilter filter) throws IOException {
         if (filter != null && filter.shouldSkip(file, entryName)) return;
-        try {
-            tar.putArchiveEntry(tar.createArchiveEntry(file, entryName));
-            try (BufferedInputStream inStream = new BufferedInputStream(new FileInputStream(file), StreamUtils.BUFFER_SIZE)) {
-                byte[] buffer = new byte[StreamUtils.BUFFER_SIZE];
-                int read;
-                while ((read = inStream.read(buffer)) != -1) {
-                    tar.write(buffer, 0, read);
-                    if (listener != null) listener.onProgress(doneRef.addAndGet(read), totalSize);
-                }
+        // 不再吞异常:putArchiveEntry 之后写入失败若被忽略,归档状态会损坏且外层仍按成功处理
+        tar.putArchiveEntry(tar.createArchiveEntry(file, entryName));
+        try (BufferedInputStream inStream = new BufferedInputStream(new FileInputStream(file), StreamUtils.BUFFER_SIZE)) {
+            byte[] buffer = new byte[StreamUtils.BUFFER_SIZE];
+            int read;
+            while ((read = inStream.read(buffer)) != -1) {
+                tar.write(buffer, 0, read);
+                if (listener != null) listener.onProgress(doneRef.addAndGet(read), totalSize);
             }
-            tar.closeArchiveEntry();
         }
-        catch (Exception e) {}
+        tar.closeArchiveEntry();
     }
 
-    private static void addLinkFile(ArchiveOutputStream tar, File file, String entryName, FileFilter filter) {
+    private static void addLinkFile(ArchiveOutputStream tar, File file, String entryName, FileFilter filter) throws IOException {
         if (filter != null && filter.shouldSkip(file, entryName)) return;
-        try {
-            TarArchiveEntry entry = new TarArchiveEntry(entryName, TarConstants.LF_SYMLINK);
-            entry.setLinkName(FileUtils.readSymlink(file));
-            tar.putArchiveEntry(entry);
-            tar.closeArchiveEntry();
-        }
-        catch (Exception e) {}
+        // readSymlink 读取失败时返回空串;空目标的链接条目解包必然失败,这里直接判为备份失败
+        String linkName = FileUtils.readSymlink(file);
+        if (linkName == null || linkName.isEmpty()) throw new IOException("Failed to read symlink: " + file.getPath());
+        TarArchiveEntry entry = new TarArchiveEntry(entryName, TarConstants.LF_SYMLINK);
+        entry.setLinkName(linkName);
+        tar.putArchiveEntry(entry);
+        tar.closeArchiveEntry();
     }
 
     private static void addDirectory(ArchiveOutputStream tar, File folder, String basePath, AtomicLong doneRef, long totalSize, OnProgressListener listener, FileFilter filter) throws IOException {
@@ -145,54 +143,64 @@ public abstract class TarCompressorUtils {
         }
     }
 
-    public static void compress(Type type, File file, File destination) {
-        compress(type, file, destination, 3);
+    public static boolean compress(Type type, File file, File destination) {
+        return compress(type, file, destination, 3);
     }
 
-    public static void compress(Type type, File file, File destination, int level) {
-        compress(type, file, destination, level, null);
+    public static boolean compress(Type type, File file, File destination, int level) {
+        return compress(type, file, destination, level, null);
     }
 
-    public static void compress(Type type, File file, File destination, int level, OnProgressListener listener) {
-        compress(type, file, destination, level, listener, null);
+    public static boolean compress(Type type, File file, File destination, int level, OnProgressListener listener) {
+        return compress(type, file, destination, level, listener, null);
     }
 
-    public static void compress(Type type, File file, File destination, int level, OnProgressListener listener, byte[] meta) {
-        compress(type, new File[]{file}, destination, level, listener, meta);
+    public static boolean compress(Type type, File file, File destination, int level, OnProgressListener listener, byte[] meta) {
+        return compress(type, new File[]{file}, destination, level, listener, meta);
     }
 
-    public static void compress(Type type, File file, File destination, int level, OnProgressListener listener, byte[] meta, FileFilter filter) {
-        compress(type, new File[]{file}, destination, level, listener, meta, filter);
+    public static boolean compress(Type type, File file, File destination, int level, OnProgressListener listener, byte[] meta, FileFilter filter) {
+        return compress(type, new File[]{file}, destination, level, listener, meta, filter);
     }
 
-    public static void compress(Type type, File[] files, File destination, int level) {
-        compress(type, files, destination, level, null, null);
+    public static boolean compress(Type type, File[] files, File destination, int level) {
+        return compress(type, files, destination, level, null, null);
     }
 
-    public static void compress(Type type, File[] files, File destination, int level, OnProgressListener listener) {
-        compress(type, files, destination, level, listener, null);
+    public static boolean compress(Type type, File[] files, File destination, int level, OnProgressListener listener) {
+        return compress(type, files, destination, level, listener, null);
     }
 
     /**
      * 压缩文件/目录到 tar.zst,可在文件头部附加一个 skippable frame 元数据(JSON)。
      * skippable frame 不参与解压,解码器自动跳过,用于携带备份描述信息。
+     *
+     * @return 是否完整写出。先写临时文件,成功后才替换目标,失败时不留残包、不破坏已有备份。
      */
-    public static void compress(Type type, File[] files, File destination, int level, OnProgressListener listener, byte[] meta) {
-        compress(type, files, destination, level, listener, meta, null);
+    public static boolean compress(Type type, File[] files, File destination, int level, OnProgressListener listener, byte[] meta) {
+        return compress(type, files, destination, level, listener, meta, null);
     }
 
-    public static void compress(Type type, File[] files, File destination, int level, OnProgressListener listener, byte[] meta, FileFilter filter) {
+    public static boolean compress(Type type, File[] files, File destination, int level, OnProgressListener listener, byte[] meta, FileFilter filter) {
+        File tempFile = new File(destination.getPath()+".tmp");
         try {
-            OutputStream destStream = new BufferedOutputStream(new FileOutputStream(destination), StreamUtils.BUFFER_SIZE);
-            try {
+            try (OutputStream destStream = new BufferedOutputStream(new FileOutputStream(tempFile), StreamUtils.BUFFER_SIZE)) {
                 if (meta != null && meta.length > 0) writeSkippableFrame(destStream, meta);
                 compressTo(type, destStream, files, level, listener, filter);
             }
-            finally {
-                destStream.close();
-            }
         }
-        catch (IOException e) {}
+        catch (Exception e) {
+            // 归档库在异常状态下也可能抛 RuntimeException(如条目名非法),同样按失败处理,
+            // 不能让异常逃到备份线程导致进程崩溃
+            FileUtils.delete(tempFile);
+            return false;
+        }
+
+        if (!tempFile.renameTo(destination)) {
+            FileUtils.delete(tempFile);
+            return false;
+        }
+        return true;
     }
 
     private static void compressTo(Type type, OutputStream destStream, File[] files, int level, OnProgressListener listener, FileFilter filter) throws IOException {

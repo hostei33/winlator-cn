@@ -519,7 +519,7 @@ public class ContainersFragment extends Fragment {
                 Log.e("ExportContainer", "构建导出元数据失败", e);
             }
             TarCompressorUtils.FileFilter filter = lite ? buildLiteBackupFilter() : null;
-            TarCompressorUtils.compress(TarCompressorUtils.Type.ZSTD, container.getRootDir(), destFile, level, (done, total) -> {
+            final boolean compressed = TarCompressorUtils.compress(TarCompressorUtils.Type.ZSTD, container.getRootDir(), destFile, level, (done, total) -> {
                 if (total <= 0) return;
                 int percent = (int)(done * 100 / total);
                 if (percent - lastUpdate[0] >= 1 || percent == 100) {
@@ -532,7 +532,8 @@ public class ContainersFragment extends Fragment {
                 progressDialog.close();
                 FileUtils.delete(new File(container.getRootDir(), PROFILES_BACKUP_DIR));
                 FileUtils.delete(new File(container.getRootDir(), COMPONENTS_BACKUP_DIR));
-                if (destFile.isFile()) {
+                // 只看文件是否存在会把写失败留下的残包当成成功,必须以压缩结果为准
+                if (compressed && destFile.isFile()) {
                     AppUtils.showToast(getContext(), getContext().getString(R.string.backup_saved_to)+" "+destFile.getPath());
                 } else {
                     AppUtils.showToast(getContext(), R.string.unable_to_backup_container);
