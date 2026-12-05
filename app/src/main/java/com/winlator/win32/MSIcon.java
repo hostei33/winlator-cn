@@ -34,6 +34,9 @@ public class MSIcon {
             return BitmapFactory.decodeByteArray(bytes, offset, length);
         }
         else {
+            // BITMAPINFOHEADER 前 16 字节是后续解析的最小长度，短数据直接判为非法
+            if (length < 16) return null;
+
             int bitmapOffset = data.getInt();
             int bmpWidth = data.getInt();
             int bmpHeight = data.getInt();
@@ -53,7 +56,7 @@ public class MSIcon {
     public static Bitmap decodeFile(File icoFile) {
         if (!icoFile.isFile()) return null;
         byte[] bytes = FileUtils.read(icoFile);
-        if (bytes == null) return null;
+        if (bytes == null || bytes.length < 6) return null;
 
         ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
 
