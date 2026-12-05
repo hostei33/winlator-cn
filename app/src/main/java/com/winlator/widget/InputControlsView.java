@@ -463,15 +463,28 @@ public class InputControlsView extends View {
             boolean beyondDeadZone = Math.abs(values[i]) > ControlElement.STICK_DEAD_ZONE;
             if (beyondDeadZone) {
                 byte sign = Mathf.sign(values[i]);
+                byte previousSign = axisState[i];
                 controllerBinding = controller.getControllerBinding(ExternalControllerBinding.getKeyCodeForAxis(axes[i], sign));
                 if (controllerBinding != null) {
-                    // 仅在跨越死区(静止→推动)或左右/上下换向时震一次;
-                    // 持续推动期间不再重复,避免以刷新率连续振动
-                    if (axisState[i] != sign) {
+                    Binding binding = controllerBinding.getBinding();
+                    if (previousSign != sign) {
+                        // 换向时先松开旧方向,否则旧方向上的鼠标键/按键永远等不到松开事件
+                        if (previousSign != 0) {
+                            ExternalControllerBinding previousBinding = controller.getControllerBinding(ExternalControllerBinding.getKeyCodeForAxis(axes[i], previousSign));
+                            if (previousBinding != null && previousBinding.getBinding() != binding) {
+                                handleInputEvent(previousBinding.getBinding(), false, values[i], i);
+                            }
+                        }
+                        // 仅在跨越死区(静止→推动)或左右/上下换向时震一次;
+                        // 持续推动期间不再重复,避免以刷新率连续振动
                         performTouchHapticFeedback();
                         axisState[i] = sign;
                     }
-                    handleInputEvent(controllerBinding.getBinding(), true, values[i], i);
+                    // 模拟摇杆与鼠标移动需要每个轴事件都刷新数值;鼠标键/键盘键只在状态切换时下发,
+                    // 否则持续推动会把鼠标键引用计数堆到无法释放
+                    if (binding.isGamepad() || binding.isMouseMove() || previousSign != sign) {
+                        handleInputEvent(binding, true, values[i], i);
+                    }
                     consumed = true;
                 }
             }

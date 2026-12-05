@@ -1151,6 +1151,9 @@ public class ControlElement {
                 return true;
             }
             else {
+                // 上一次触摸若没走到 handleTouchUp(如多指 ACTION_CANCEL),方向状态会残留 true,
+                // 边沿判断会因此漏发按下;这里按新一次按下重置
+                for (byte i = 0; i < states.length; i++) states[i] = false;
                 if (type == Type.TRACKPAD || type == Type.TAP_TRACKPAD) {
                     if (currentPosition == null) currentPosition = new PointF();
                     currentPosition.set(x, y);
@@ -1212,7 +1215,9 @@ public class ControlElement {
                     }
                     else {
                         boolean state = binding.isMouseMove() ? (states[i] || states[(i+2)%4]) : states[i];
-                        inputControlsView.handleInputEvent(binding, state, value);
+                        // 鼠标移动需要每次移动事件都刷新偏移;鼠标键/键盘键只在状态切换时下发,
+                        // 否则推动期间每个移动事件都会重复按下,鼠标键引用计数只增不减最终卡住
+                        if (binding.isMouseMove() || state != this.states[i]) inputControlsView.handleInputEvent(binding, state, value);
                         this.states[i] = state;
                     }
                 }
@@ -1261,7 +1266,7 @@ public class ControlElement {
                             cursorDy = Mathf.roundPoint(value);
                         }
                         else {
-                            inputControlsView.handleInputEvent(binding, states[i], value);
+                            if (states[i] != this.states[i]) inputControlsView.handleInputEvent(binding, states[i], value);
                             this.states[i] = states[i];
                         }
                     }
@@ -1276,7 +1281,7 @@ public class ControlElement {
                     float value = i == 1 || i == 3 ? deltaX : deltaY;
                     Binding binding = getBindingAt(i);
                     boolean state = binding.isMouseMove() ? (states[i] || states[(i+2)%4]) : states[i];
-                    inputControlsView.handleInputEvent(binding, state, value);
+                    if (binding.isMouseMove() || state != this.states[i]) inputControlsView.handleInputEvent(binding, state, value);
                     this.states[i] = state;
                 }
             }
