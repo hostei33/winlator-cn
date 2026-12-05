@@ -225,11 +225,23 @@ Java_com_winlator_xserver_Drawable_fromBitmap(JNIEnv *env, jclass obj, jobject b
     AndroidBitmapInfo info;
     uint8_t *pixels;
 
-    AndroidBitmap_getInfo(env, bitmap, &info);
-    AndroidBitmap_lockPixels(env, bitmap, (void**)&pixels);
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return;
+    if (AndroidBitmap_lockPixels(env, bitmap, (void**)&pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return;
 
-    for (int i = 0, size = info.width * info.height * 4; i < size; i++) {
-        memcpy(dataAddr + i, pixels + i, 4);
+    // 目标 Drawable 是每像素 4 字节的 RGBA 布局，其它格式的 stride 与像素尺寸都不匹配
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return;
+    }
+
+    // 原实现 i++ 循环里每轮复制 4 字节，末次写到 size+2 已越过目标容量，且重复拷贝 4 倍。
+    // 按行复制，源用 bitmap 自有 stride(可能大于 width*4)，目标固定 width*4 连续布局。
+    jlong capacity = (*env)->GetDirectBufferCapacity(env, data);
+    size_t rowSize = (size_t)info.width * 4;
+    if (dataAddr != NULL && capacity >= (jlong)(rowSize * info.height)) {
+        for (int y = 0; y < (int)info.height; y++) {
+            memcpy(dataAddr + (size_t)y * rowSize, pixels + (size_t)y * info.stride, rowSize);
+        }
     }
 
     AndroidBitmap_unlockPixels(env, bitmap);
