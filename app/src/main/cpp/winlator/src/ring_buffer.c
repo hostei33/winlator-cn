@@ -85,6 +85,40 @@ RingBuffer* RingBuffer_create(int shmFd, uint32_t bufferSize) {
     return ring;
 }
 
+RingBuffer* RingBuffer_createLegacyLayout(int shmFd, uint32_t bufferSize) {
+    /* gladio 的 guest 端（libGL.so，来自独立的 gladio 仓库）用的还是加信号量之前的共享头
+       布局：head/tail/status 之后直接就是 buffer（aarch64 上 offset 16）。本仓库为 vortek
+       加了 readSemaphore/writeSemaphore 后 buffer 落到 24，而 gladio 侧没有跟着改。
+       若 gladio 也按新布局映射，服务端读到的命令流会整体偏移 8 字节：解析出的请求码全是垃圾，
+       表现为所有 OpenGL 程序黑屏、查询 GPU 信息之类的小工具一加载 libGL 就闪退。 */
+    struct OffsetsLegacy {
+        uint32_t head;
+        uint32_t tail;
+        uint32_t status;
+        void* buffer;
+    };
+
+    int shmSize = RingBuffer_getSHMemSize(bufferSize);
+    void* sharedData = mmap(NULL, shmSize, PROT_READ | PROT_WRITE, MAP_SHARED, shmFd, 0);
+    if (sharedData == MAP_FAILED) return NULL;
+    memset(sharedData, 0, shmSize);
+
+    RingBuffer* ring = calloc(1, sizeof(RingBuffer));
+    ring->useSemaphores = false;
+    ring->sharedData = sharedData;
+    ring->head = sharedData + offsetof(struct OffsetsLegacy, head);
+    ring->tail = sharedData + offsetof(struct OffsetsLegacy, tail);
+    ring->status = sharedData + offsetof(struct OffsetsLegacy, status);
+    ring->buffer = sharedData + offsetof(struct OffsetsLegacy, buffer);
+    ring->bufferSize = bufferSize;
+    // 信号量在这个布局里不存在，也从未启用；置空，任何误用都会立刻崩而不是静默写坏数据区
+    ring->readSemaphore = NULL;
+    ring->writeSemaphore = NULL;
+
+    RingBuffer_setStatus(ring, RING_STATUS_IDLE);
+    return ring;
+}
+
 uint32_t RingBuffer_size(RingBuffer* ring) {
     return RingBuffer_getTail(ring) - RingBuffer_getHead(ring);
 }

@@ -30,6 +30,10 @@ extern void RingBuffer_setStatus(RingBuffer* ring, uint32_t status);
 extern void RingBuffer_unsetStatus(RingBuffer* ring, uint32_t status);
 extern bool RingBuffer_hasStatus(RingBuffer* ring, uint32_t status);
 extern RingBuffer* RingBuffer_create(int shmFd, uint32_t bufferSize);
+/* 保持加信号量之前的旧共享头布局（buffer 紧跟在 head/tail/status 之后，offset 16）。
+   gladio 的 guest 端 libGL 来自独立的 gladio 仓库，仍是旧布局；用新布局映射会让
+   服务端读到的命令流整体偏移 8 字节。仅 gladiorenderer 使用，信号量不参与。 */
+extern RingBuffer* RingBuffer_createLegacyLayout(int shmFd, uint32_t bufferSize);
 extern uint32_t RingBuffer_size(RingBuffer* ring);
 extern uint32_t RingBuffer_freeSpace(RingBuffer* ring);
 extern bool RingBuffer_read(RingBuffer* ring, void* data, uint32_t size);

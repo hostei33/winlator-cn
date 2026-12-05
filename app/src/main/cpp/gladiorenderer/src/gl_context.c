@@ -328,10 +328,12 @@ GLContext* createGLContext(JNIEnv* env, jobject obj, int clientFd) {
     shmFds[0] = ashmemCreateRegion("gl-server-ring", RingBuffer_getSHMemSize(SERVER_RING_BUFFER_SIZE));
     shmFds[1] = ashmemCreateRegion("gl-client-ring", RingBuffer_getSHMemSize(CLIENT_RING_BUFFER_SIZE));
 
-    context->serverRing = RingBuffer_create(shmFds[0], SERVER_RING_BUFFER_SIZE);
+    // gladio 的 guest 端 libGL 仍是不带信号量的旧共享头布局，必须用旧布局映射，
+    // 否则命令流整体错位 8 字节（所有 OpenGL 程序黑屏 / 立即闪退）。
+    context->serverRing = RingBuffer_createLegacyLayout(shmFds[0], SERVER_RING_BUFFER_SIZE);
     if (!context->serverRing) goto error;
 
-    context->clientRing = RingBuffer_create(shmFds[1], CLIENT_RING_BUFFER_SIZE);
+    context->clientRing = RingBuffer_createLegacyLayout(shmFds[1], CLIENT_RING_BUFFER_SIZE);
     if (!context->clientRing) goto error;
 
     int result = send_fds(clientFd, shmFds, 2, NULL, 0);
