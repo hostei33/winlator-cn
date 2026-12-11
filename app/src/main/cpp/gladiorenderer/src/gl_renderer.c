@@ -35,14 +35,12 @@ static void initMaterials(GLRenderer* renderer) {
     GLMaterial* materials = calloc(2, sizeof(GLMaterial));
 
     const float ambient[] = {0.2f, 0.2f, 0.2f};
-    /* 规范初值：GL_DIFFUSE = (0.8, 0.8, 0.8, 1.0)。alpha 必须显式写 1.0，
-       否则 calloc 出 0.0 会让光照下的物体在 SRC_ALPHA 混合时变成全透明。 */
-    const float diffuse[] = {0.8f, 0.8f, 0.8f, 1.0f};
+    const float diffuse[] = {0.8f, 0.8f, 0.8f};
 
     memcpy(materials[0].ambient, ambient, sizeof(ambient));
-    memcpy(materials[0].diffuse, diffuse, 3 * sizeof(float));
+    memcpy(materials[0].diffuse, diffuse, sizeof(diffuse));
     memcpy(materials[1].ambient, ambient, sizeof(ambient));
-    memcpy(materials[1].diffuse, diffuse, 3 * sizeof(float));
+    memcpy(materials[1].diffuse, diffuse, sizeof(diffuse));
     materials[0].alpha = materials[1].alpha = 1.0f;
 
     renderer->materials = materials;
@@ -66,39 +64,15 @@ static void initLight(GLLight* light, int index) {
     light->spotCutoffExponent[0] = TO_RADIANS(180);
 }
 
-/* 真实驱动的 S3TC 支持探测结果。gladio 无条件向 guest 声明
-   GL_EXT_texture_compression_s3tc（见 gl_context.c 的 getGLExtensions），所以 guest 一定会
-   发 DXT 数据过来；但服务端能否把它直接交给 GPU 取决于宿主 Adreno 驱动。绝大多数 Adreno
-   原生 GLES 驱动都带这个扩展，仍必须运行时确认并保留 CPU 解压回退。
-   探测在 GLRenderer_initOnEGLContext 中完成：那里 EGL 上下文已 current（glGetString 的
-   前提）且处于 GLX_CONTEXT_LOCK 保护下。不能放在查询函数里惰性探测——每个 GLXContext 有
-   各自的 requestHandlerThread，并发首调会产生数据竞争。所有 context 共用同一个
-   eglGetDisplay(EGL_DEFAULT_DISPLAY) 驱动，故进程内探测一次即可。 */
-static bool s3tcPassthroughProbed = false;
-static bool s3tcPassthroughSupported = false;
-
-bool GLRenderer_isS3TCPassthroughSupported() {
-    return s3tcPassthroughSupported;
-}
-
 void GLRenderer_initOnEGLContext(GLRenderer* renderer) {
     const float color[] = {1.0f, 1.0f, 1.0f, 1.0f};
     const float normal[] = {0.0f, 0.0f, 1.0f};
     const float texCoord[] = {0.0f, 0.0f, 0.0f, 1.0f};
     const float lightModelAmbient[] = {0.2f, 0.2f, 0.2f, 1.0f};
 
-#if S3TC_PASSTHROUGH
-    if (!s3tcPassthroughProbed) {
-        s3tcPassthroughProbed = true;
-        const char* extensions = (const char*)glGetString(GL_EXTENSIONS);
-        s3tcPassthroughSupported = extensions && strstr(extensions, "GL_EXT_texture_compression_s3tc") != NULL;
-        println("gladio: S3TC passthrough %s", s3tcPassthroughSupported ? "enabled" : "unsupported by driver, using CPU decode");
-    }
-#endif
-
     memcpy(renderer->state.color, color, sizeof(color));
     memcpy(renderer->state.normal, normal, sizeof(normal));
-    memcpy(renderer->state.lightModelAmbient, lightModelAmbient, sizeof(lightModelAmbient));
+    memcpy(renderer->state.lightModel.ambient, lightModelAmbient, sizeof(lightModelAmbient));
 
     for (int i = 0; i < MAX_TEXTURES; i++) {
         memcpy(renderer->state.texCoords[i], texCoord, sizeof(texCoord));
@@ -191,7 +165,6 @@ static void updateVertexBuffers(GLRenderer* renderer, int* attribLocations) {
             bindVertexBuffer(renderer, renderer->bufferIds[3], attribLocations[NORMAL_ARRAY_INDEX], 3, geometry->normals.size, geometry->normals.buffer);
         }
         else {
-            // current normal for the whole batch (glNormal without a normal array)
             GLRenderer_disableVertexAttribute(renderer, attribLocations[NORMAL_ARRAY_INDEX]);
             glVertexAttrib3fv(attribLocations[NORMAL_ARRAY_INDEX], renderer->state.normal);
         }
@@ -204,7 +177,6 @@ static void updateVertexBuffers(GLRenderer* renderer, int* attribLocations) {
             bindVertexBuffer(renderer, renderer->bufferIds[j+1], attribLocations[j], 4, geometry->texCoords[i].size, geometry->texCoords[i].buffer);
         }
         else if (attribLocations[j] != -1) {
-            // current texture coordinate for the whole batch (glTexCoord/glMultiTexCoord without an array)
             GLRenderer_disableVertexAttribute(renderer, attribLocations[j]);
             float texCoord[4];
             memcpy(texCoord, renderer->state.texCoords[i], sizeof(texCoord));
@@ -273,63 +245,41 @@ static ShaderMaterial* setCurrentMaterial(GLRenderer* renderer, MaterialOptions*
 
     glUseProgram(material->program);
     ShaderMaterial_updateUniforms(material, renderer, options);
+    renderer->activeMaterial = material;
     return material;
 }
 
-bool GLRenderer_useARBProgram(GLRenderer* renderer, bool fullUpdate) {
-    if (!ARBProgram_isActive(GL_VERTEX_PROGRAM_ARB) && !ARBProgram_isActive(GL_FRAGMENT_PROGRAM_ARB)) return false;
+void GLRenderer_useARBProgram(GLRenderer* renderer) {
     GLClientState* clientState = &renderer->clientState;
-    ARBProgram* vertexProgram = clientState->arbProgram[indexOfGLTarget(GL_VERTEX_PROGRAM_ARB)];
-    ARBProgram* fragmentProgram = clientState->arbProgram[indexOfGLTarget(GL_FRAGMENT_PROGRAM_ARB)];
+    ARBProgram* vertexProgram = ARBProgram_isActive(GL_VERTEX_PROGRAM_ARB) ? ARBProgram_getBound(GL_VERTEX_PROGRAM_ARB) : NULL;
+    ARBProgram* fragmentProgram = ARBProgram_isActive(GL_FRAGMENT_PROGRAM_ARB) ? ARBProgram_getBound(GL_FRAGMENT_PROGRAM_ARB) : NULL;
 
-    uint8_t numTextures = vertexProgram && fragmentProgram ? MAX(vertexProgram->numTextures, fragmentProgram->numTextures) : MAX_TEXTURES;
-    ShaderMaterial* material = vertexProgram ? vertexProgram->material : fragmentProgram->material;
-    if (!material) {
-        MaterialOptions options = {false, true, false, false, false, numTextures, vertexProgram, fragmentProgram};
-        material = setCurrentMaterial(renderer, &options);
-        if (vertexProgram) vertexProgram->material = material;
-        if (fragmentProgram) fragmentProgram->material = material;
+    uint8_t numTextures = 0;
+    if (!vertexProgram && !fragmentProgram) {
+        for (int i = 0; i < MAX_TEXTURES; i++) if (renderer->state.enabledTextures[i]) numTextures = i+1;
     }
-    else {
-        glUseProgram(material->program);
-        if (fullUpdate) {
-            MaterialOptions options = {false, true, false, false, false, numTextures, vertexProgram, fragmentProgram};
-            ShaderMaterial_updateUniforms(material, renderer, &options);
-        }
-    }
+    else numTextures = MAX(vertexProgram ? vertexProgram->numTextures : 0, fragmentProgram ? fragmentProgram->numTextures : 0);
 
-    if (fullUpdate && material->location.attributes[COLOR_ARRAY_INDEX] != -1) {
-        GLVertexAttrib* colorAttrib = &clientState->vao->attribs[COLOR_ARRAY_INDEX];
-        if (!colorAttrib->state && !colorAttrib->boundArrayBuffer) {
-            GLRenderer_disableVertexAttribute(renderer, material->location.attributes[COLOR_ARRAY_INDEX]);
-            glVertexAttrib4fv(material->location.attributes[COLOR_ARRAY_INDEX], renderer->state.color);
-        }
+    MaterialOptions options = {false, renderer->state.alphaTest.enabled, false, false, true, numTextures, vertexProgram, fragmentProgram};
+    ShaderMaterial* material = setCurrentMaterial(renderer, &options);
+
+    if (material->location.attributes[COLOR_ARRAY_INDEX] != -1 && !clientState->vao->attribs[COLOR_ARRAY_INDEX].enabled) {
+        GLRenderer_disableVertexAttribute(renderer, material->location.attributes[COLOR_ARRAY_INDEX]);
+        glVertexAttrib4fv(material->location.attributes[COLOR_ARRAY_INDEX], renderer->state.color);
     }
-    return true;
 }
 
 void GLRenderer_drawImmediate(GLRenderer* renderer) {
     if (!renderer || ArrayDeque_isEmpty(&renderer->meshes)) return;
-    GLRenderer_invalidatePixelReadCache(renderer);
     GLClientState* clientState = &renderer->clientState;
 
-    ShaderMaterial* material = NULL;
-    if (!clientState->program && !ARBProgram_isActive(GL_VERTEX_PROGRAM_ARB)) {
-        uint8_t numTextures = 0;
-        for (int i = 0; i < MAX_TEXTURES; i++) if (renderer->state.enabledTextures[i]) numTextures = i+1;
+    uint8_t numTextures = 0;
+    for (int i = 0; i < MAX_TEXTURES; i++) if (renderer->state.enabledTextures[i]) numTextures = i+1;
 
-        bool pointSprite = renderer->state.point.sprite || renderer->state.point.smooth;
-        MaterialOptions options = {renderer->state.lighting, renderer->state.alphaTest.enabled, renderer->state.fog.enabled, pointSprite, true, numTextures, NULL, NULL};
-        material = setCurrentMaterial(renderer, &options);
-        updateVertexBuffers(renderer, material->location.attributes);
-    }
-    else {
-        ShaderConverter_updateBoundProgram();
-        if (clientState->program) {
-            updateVertexBuffers(renderer, clientState->program->location.attributes);
-        }
-        else updateVertexBuffers(renderer, clientState->arbProgram[0]->material->location.attributes);
-    }
+    bool pointSprite = renderer->state.point.sprite || renderer->state.point.smooth;
+    MaterialOptions options = {renderer->state.lighting, renderer->state.alphaTest.enabled, renderer->state.fog.enabled, pointSprite, true, numTextures, NULL, NULL};
+    ShaderMaterial* material = setCurrentMaterial(renderer, &options);
+    updateVertexBuffers(renderer, material->location.attributes);
 
     while (!ArrayDeque_isEmpty(&renderer->meshes)) {
         Mesh* mesh = ArrayDeque_removeFirst(&renderer->meshes);
@@ -360,9 +310,9 @@ void GLRenderer_drawImmediate(GLRenderer* renderer) {
 
     if (clientState->program) {
         for (int i = 0; i < VERTEX_ATTRIB_COUNT; i++) {
-            if (clientState->vao->attribs[i].boundArrayBuffer > 0) {
+            if (clientState->vao->attribs[i].boundBuffer) {
                 GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
-                glBindBuffer(GL_ARRAY_BUFFER, clientState->vao->attribs[i].boundArrayBuffer);
+                glBindBuffer(GL_ARRAY_BUFFER, clientState->vao->attribs[i].boundBuffer);
                 int location = clientState->program->location.attributes[i];
                 GLRenderer_enableVertexAttribute(renderer, location);
                 glVertexAttribPointer(location, vertexAttrib->size, vertexAttrib->type, vertexAttrib->normalized, vertexAttrib->stride, vertexAttrib->pointer);
@@ -370,8 +320,8 @@ void GLRenderer_drawImmediate(GLRenderer* renderer) {
         }
     }
 
-    GLBuffer* arrayBuffer = clientState->vao->buffer[indexOfGLTarget(GL_ARRAY_BUFFER)];
-    GLBuffer* elementArrayBuffer = clientState->vao->buffer[indexOfGLTarget(GL_ELEMENT_ARRAY_BUFFER)];
+    GLBuffer* arrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER);
+    GLBuffer* elementArrayBuffer = GLBuffer_getBound(GL_ELEMENT_ARRAY_BUFFER);
     glBindBuffer(GL_ARRAY_BUFFER, arrayBuffer ? arrayBuffer->id : 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elementArrayBuffer ? elementArrayBuffer->id : 0);
 }
@@ -435,105 +385,24 @@ void GLRenderer_popMatrix(GLRenderer* renderer) {
     }
 }
 
-/*
- * The batch attributes (color, normal and the texture coordinates of each unit) stay aligned with
- * the batch vertices. Each one is either empty, and then the current value (glColor, glNormal,
- * glTexCoord) applies to every vertex of the batch when it is drawn, or it has exactly one entry
- * per vertex. When the current value changes in the middle of a batch, or a draw call brings a
- * client array for the attribute, the vertices so far get the value that applied to them. Before,
- * two batched draw calls with different current colors both got the last one, and arrays shifted
- * against each other when only one of the draw calls had an array for them.
- */
-static ArrayBuffer* getBatchAttrib(GLRenderer* renderer, int arrayIdx, int* outComps, float** outValue) {
-    if (arrayIdx == COLOR_ARRAY_INDEX) {
-        *outComps = 4;
-        *outValue = renderer->state.color;
-        return &renderer->geometry.colors;
-    }
-    if (arrayIdx == NORMAL_ARRAY_INDEX) {
-        *outComps = 3;
-        *outValue = renderer->state.normal;
-        return &renderer->geometry.normals;
-    }
-    int unit = arrayIdx - TEXCOORD_ARRAY_INDEX;
-    *outComps = 4;
-    *outValue = renderer->state.texCoords[unit];
-    return &renderer->geometry.texCoords[unit];
-}
-
-#define BATCH_ATTRIB_FIRST COLOR_ARRAY_INDEX
-#define BATCH_ATTRIB_END (TEXCOORD_ARRAY_INDEX + MAX_TEXTURES)
-
-static inline int getBatchVertexCount(GLRenderer* renderer) {
-    return renderer->geometry.vertices.size / (int)(4 * sizeof(float));
-}
-
-// fill the attribute with its current value up to vertexCount entries
-static void padBatchAttrib(GLRenderer* renderer, int arrayIdx, int vertexCount) {
-    int comps;
-    float* value;
-    ArrayBuffer* buffer = getBatchAttrib(renderer, arrayIdx, &comps, &value);
-    int elementSize = comps * (int)sizeof(float);
-    int targetSize = vertexCount * elementSize;
-    if (buffer->size >= targetSize) return;
-    ENSURE_ARRAY_CAPACITY(targetSize, buffer->capacity, buffer->buffer, 1);
-    for (int offset = buffer->size; offset < targetSize; offset += elementSize) memcpy(buffer->buffer + offset, value, elementSize);
-    buffer->size = targetSize;
-}
-
-// glColor/glNormal/glTexCoord/glMultiTexCoord
-void GLRenderer_setCurrentAttrib(GLRenderer* renderer, int arrayIdx, const float* newValue) {
-    int comps;
-    float* value;
-    ArrayBuffer* buffer = getBatchAttrib(renderer, arrayIdx, &comps, &value);
-    if (buffer->size == 0) {
-        int vertexCount = getBatchVertexCount(renderer);
-        if (vertexCount > 0 && memcmp(value, newValue, comps * sizeof(float)) != 0) padBatchAttrib(renderer, arrayIdx, vertexCount);
-    }
-    memcpy(value, newValue, comps * sizeof(float));
-    buffer->position++;
-}
-
-/*
- * Before reading a draw call with client arrays (addedVertices new vertices): attributes with an
- * array get the current value for the vertices so far, attributes without an array that the batch
- * already keeps per vertex get it for the new vertices.
- */
-void GLRenderer_prepareBatchArrays(GLRenderer* renderer, int addedVertices) {
-    GLVertexAttrib* attribs = renderer->clientState.vao->attribs;
-    int vertexCount = getBatchVertexCount(renderer);
-    for (int arrayIdx = BATCH_ATTRIB_FIRST; arrayIdx < BATCH_ATTRIB_END; arrayIdx++) {
-        if (attribs[arrayIdx].state == VERTEX_ATTRIB_LEGACY_ENABLED) {
-            padBatchAttrib(renderer, arrayIdx, vertexCount);
-            continue;
-        }
-        int comps;
-        float* value;
-        ArrayBuffer* buffer = getBatchAttrib(renderer, arrayIdx, &comps, &value);
-        if (buffer->size > 0) padBatchAttrib(renderer, arrayIdx, vertexCount + addedVertices);
-    }
-}
-
-// draw the pending batch first if addedVertices more vertices would not fit into 16-bit indices
-void GLRenderer_reserveBatchVertices(GLRenderer* renderer, int addedVertices) {
-    if (renderer->geometry.vertices.position + addedVertices > 65535 && !ArrayDeque_isEmpty(&renderer->meshes) && !renderer->activeMesh) {
-        GLRenderer_drawImmediate(renderer);
-    }
-}
-
 void GLRenderer_addVertex(GLRenderer* renderer, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
     if (!renderer->activeMesh) return;
+    ArrayBuffer_putFloat4(&renderer->geometry.vertices, x, y, z, w);
 
-    // attributes that the batch keeps per vertex get the current value
-    int vertexCount = getBatchVertexCount(renderer);
-    for (int arrayIdx = BATCH_ATTRIB_FIRST; arrayIdx < BATCH_ATTRIB_END; arrayIdx++) {
-        int comps;
-        float* value;
-        ArrayBuffer* buffer = getBatchAttrib(renderer, arrayIdx, &comps, &value);
-        if (buffer->size > 0) padBatchAttrib(renderer, arrayIdx, vertexCount + 1);
+    if (renderer->geometry.colors.position > 0 || renderer->geometry.colors.size > 0) {
+        ArrayBuffer_putBytes(&renderer->geometry.colors, renderer->state.color, 4 * sizeof(float));
     }
 
-    ArrayBuffer_putFloat4(&renderer->geometry.vertices, x, y, z, w);
+    if (renderer->geometry.normals.position > 0) {
+        ArrayBuffer_putBytes(&renderer->geometry.normals, renderer->state.normal, 3 * sizeof(float));
+    }
+
+    for (int i = 0; i < MAX_TEXTURES; i++) {
+        if (renderer->geometry.texCoords[i].position > 0) {
+            ArrayBuffer_putBytes(&renderer->geometry.texCoords[i], renderer->state.texCoords[i], 4 * sizeof(float));
+        }
+    }
+
     int index = renderer->geometry.vertices.position++;
     GLRenderer_addArrayElement(renderer, index);
 }
@@ -746,12 +615,14 @@ void GLRenderer_setLightParams(GLRenderer* renderer, GLenum id, GLenum pname, vo
 void GLRenderer_setLightModelParams(GLRenderer* renderer, GLenum pname, GLfloat* params) {
     switch (pname) {
         case GL_LIGHT_MODEL_AMBIENT:
-            memcpy(renderer->state.lightModelAmbient, params, sizeof(renderer->state.lightModelAmbient));
+            memcpy(renderer->state.lightModel.ambient, params, sizeof(renderer->state.lightModel.ambient));
             break;
         case GL_LIGHT_MODEL_TWO_SIDE:
-            renderer->state.lightModelTwoSide = params[0] != 0.0f;
+            renderer->state.lightModel.twoSide = params[0] != 0.0f;
             break;
         case GL_LIGHT_MODEL_LOCAL_VIEWER:
+            renderer->state.lightModel.localViewer = params[0] != 0.0f;
+            break;
         case GL_LIGHT_MODEL_COLOR_CONTROL:
             break;
         default:
@@ -876,6 +747,7 @@ void GLRenderer_destroy(GLRenderer* renderer) {
     if (!renderer) return;
     glDeleteBuffers(ARRAY_SIZE(renderer->bufferIds), renderer->bufferIds);
 
+    GLColorSwap_destroy(renderer->colorSwap);
     GLVertexArrayObject_delete(&renderer->clientState, 0);
     GLRenderer_resetFrameCount(renderer);
 
@@ -988,14 +860,7 @@ int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void*
             if (params) *(GLfloat*)params = renderer->state.fog.mode;
             break;
         case GL_CONTEXT_PROFILE_MASK:
-            /* wined3d 依据 GL_CONTEXT_PROFILE_MASK 判断 core/legacy 上下文：
-             * 若返回 CORE_PROFILE_BIT，wined3d 会走 glGetStringi(GL_EXTENSIONS, i)
-             * 逐条枚举扩展（core profile 语义），而 gladio 未实现 glGetStringi，
-             * 导致 wined3d 解析不到任何扩展，feature level 判定全部失败
-             * （d3d9 报 "None of the requested D3D feature levels is supported"）。
-             * 返回 0 让 wined3d 判定为 legacy 上下文，改用 glGetString(GL_EXTENSIONS)
-             * 解析扩展（gladio 已实现），92 个扩展全部生效。 */
-            if (params) *(GLint*)params = 0;
+            if (params) *(GLint*)params = (GL_CONTEXT_CORE_PROFILE_BIT | GL_CONTEXT_COMPATIBILITY_PROFILE_BIT);
             break;
         case GL_SHADE_MODEL:
             if (params) *(GLint*)params = renderer->state.shadeModel;
@@ -1154,7 +1019,7 @@ void GLRenderer_setRasterPos(GLRenderer* renderer, bool transform, GLfloat x, GL
         vec3_apply_mat4(rasterPos, modelViewMatrix);
         vec3_apply_mat4(rasterPos, projMatrix);
 
-        float dist = (rasterPos[3] == 0.0F) ? 1.0f : 1.0f / rasterPos[3];
+        float dist = (rasterPos[3] == 0.0f) ? 1.0f : 1.0f / rasterPos[3];
         rasterPos[0] *= dist;
         rasterPos[1] *= dist;
         rasterPos[2] *= dist;
@@ -1431,138 +1296,31 @@ void GLRenderer_getTexParameter(GLRenderer* renderer, GLenum target, GLint level
 void* GLRenderer_getTexImage(GLRenderer* renderer, GLenum target, GLint level, GLenum format, GLenum type, int* imageSize) {
     target = parseTexTarget(target);
     GLTexture* texture = GLTexture_getBound(target);
-    if (!texture) {
-        *imageSize = 0;
-        return NULL;
-    }
-
-    /* 原生压缩纹理（S3TC 透传）在 GPU 侧存的就是压缩格式，而压缩格式在 GLES 里不是
-       color-renderable：attach 到 FBO 会得到 incomplete framebuffer，readPixels 读回垃圾。
-       改为把该 level 的 CPU 压缩副本解压到一张临时 RGBA8 纹理，再走下面既有的
-       readPixels + 格式转换路径，从而完整复用现有的 format/type 转换逻辑。
-       非原生压缩纹理保持原有的直接 attach 行为不变。 */
-    GLenum readbackTarget = target;
-    GLuint readbackId = texture->id;
-    GLuint tempTexture = 0;
-    int readbackWidth = texture->width;
-    int readbackHeight = texture->height;
-
-    if (texture->compressedNative) {
-        void* levelData = level >= 0 && level < MAX_TEXTURE_LEVELS ? texture->compressedLevel[level] : NULL;
-        if (!levelData) {
-            *imageSize = 0;
-            return NULL;
-        }
-
-        readbackWidth = MAX(1, texture->width >> level);
-        readbackHeight = MAX(1, texture->height >> level);
-
-        /* 防御性校验：BCDecoder_decode 会无条件按 ceil(w/4)*ceil(h/4)*blockSize 读取源缓冲。
-           上传时已校验过 imageSize，但 level 0 被以不同尺寸重新指定后，更高 level 的旧副本
-           会与新的 texture->width 不匹配，这里是避免堆越界读的最后一道防线。 */
-        int requiredSize = getCompressedImageSize(texture->originFormat, texture->width, texture->height, level);
-        if (texture->compressedLevelSize[level] < requiredSize) {
-            *imageSize = 0;
-            return NULL;
-        }
-
-        void* rgba = decompressTexImage2D(texture->originFormat, readbackWidth, readbackHeight, levelData, NULL);
-        if (!rgba) {
-            *imageSize = 0;
-            return NULL;
-        }
-
-        /* 临时纹理走 GL_TEXTURE_2D，与 target 可能不同（CUBE_MAP 等）。glBindTexture 会
-           改动真实绑定点而 gladio 的 clientState 缓存不知情，故先存后恢复，避免真实绑定
-           漂移（与下面恢复 FBO 绑定的理由相同）。 */
-        GLint prevTexBinding = 0;
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTexBinding);
-
-        glGenTextures(1, &tempTexture);
-        glBindTexture(GL_TEXTURE_2D, tempTexture);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, readbackWidth, readbackHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        glBindTexture(GL_TEXTURE_2D, (GLuint)prevTexBinding);
-        free(rgba);
-
-        readbackTarget = GL_TEXTURE_2D;
-        readbackId = tempTexture;
-    }
-
-    *imageSize = computeTexImageDataSize(format, type, readbackWidth, readbackHeight, 1);
-    if (*imageSize == 0) {
-        if (tempTexture) glDeleteTextures(1, &tempTexture);
-        return NULL;
-    }
+    *imageSize = texture ? computeTexImageDataSize(format, type, texture->width, texture->height, 1) : 0;
+    if (*imageSize == 0) return NULL;
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, readbackTarget, readbackId, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, texture->id, 0);
 
     void* pixels = malloc(*imageSize);
-    GLRenderer_readPixels(renderer, 0, 0, readbackWidth, readbackHeight, format, type, pixels, false);
+    GLRenderer_readPixels(renderer, 0, 0, texture->width, texture->height, format, type, pixels);
 
-    // 分别按 DRAW/READ 槽恢复真实绑定。不能按 slot0（GL_FRAMEBUFFER 合并槽）裸
-    // glBindFramebuffer 恢复：slot0 只是"客户端最后一次合并绑定"的缓存记录，与
-    // DRAW/READ 各自的绑定可能不一致，按它恢复会把真实绑定点拉偏且 gladio 缓存
-    // 不知情（这是真实绑定漂移的根源之一）。经 GLFramebuffer_bind 恢复可正确处理
-    // 0→displayBuffer 映射并保持缓存与真实层一致（调用方处于无锁上下文，安全）。
-    GLFramebuffer_bind(GL_DRAW_FRAMEBUFFER, renderer->clientState.framebuffer[indexOfGLTarget(GL_DRAW_FRAMEBUFFER)]);
-    GLFramebuffer_bind(GL_READ_FRAMEBUFFER, renderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)]);
+    glBindFramebuffer(GL_FRAMEBUFFER, renderer->clientState.framebuffer[indexOfGLTarget(GL_FRAMEBUFFER)]);
     glDeleteFramebuffers(1, &framebuffer);
-    if (tempTexture) glDeleteTextures(1, &tempTexture);
     return pixels;
 }
 
 void* GLRenderer_getCompressedTexImage(GLRenderer* renderer, GLenum target, GLint level, int* compressedSize) {
     target = parseTexTarget(target);
     GLTexture* texture = GLTexture_getBound(target);
-    if (!texture) {
-        *compressedSize = 0;
-        return NULL;
-    }
-
-    /* 原生压缩纹理：GPU 侧存的就是 guest 发来的压缩数据，直接返回 CPU 副本的拷贝
-       （调用方负责 free，故必须复制而不能返回内部指针）。这条路径同时省掉了旧实现的
-       FBO readPixels + stb_compress_dxt_block CPU 重压缩，比透传前更快。 */
-    if (texture->compressedNative) {
-        int size = level >= 0 && level < MAX_TEXTURE_LEVELS ? texture->compressedLevelSize[level] : 0;
-        void* levelData = size > 0 ? texture->compressedLevel[level] : NULL;
-        if (!levelData) {
-            *compressedSize = 0;
-            return NULL;
-        }
-        /* 钳制到 guest 期望的大小：guest 是按 GL_TEXTURE_COMPRESSED_IMAGE_SIZE（gladio 同样
-           用 getCompressedImageSize 报告）分配接收缓冲的，若副本保存的 imageSize 偏大
-           （guest 填充过，或 level 0 被以更小尺寸重新指定后旧副本仍在），按副本大小回传
-           会写穿 guest 侧缓冲。 */
-        int expectedSize = getCompressedImageSize(texture->originFormat, texture->width, texture->height, level);
-        if (expectedSize <= 0 || size > expectedSize) size = expectedSize;
-        if (size <= 0) {
-            *compressedSize = 0;
-            return NULL;
-        }
-
-        void* copy = malloc(size);
-        if (!copy) {
-            *compressedSize = 0;
-            return NULL;
-        }
-        memcpy(copy, levelData, size);
-        *compressedSize = size;
-        return copy;
-    }
-
-    *compressedSize = getCompressedImageSize(texture->originFormat, texture->width, texture->height, level);
+    *compressedSize = texture ? getCompressedImageSize(texture->originFormat, texture->width, texture->height, level) : 0;
     if (*compressedSize == 0) return NULL;
 
     int imageSize;
     void* imageData = GLRenderer_getTexImage(renderer, target, level, GL_RGBA, GL_UNSIGNED_BYTE, &imageSize);
-    if (!imageData) {
-        *compressedSize = 0;
-        return NULL;
-    }
 
     void* compressedData = malloc(*compressedSize);
     compressTexImage2D(texture->originFormat, texture->width, texture->height, imageData, compressedData);
@@ -1617,37 +1375,17 @@ static void freePixelReadCache(GLRenderer* renderer) {
     }
 }
 
-void GLRenderer_invalidatePixelReadCache(GLRenderer* renderer) {
-    // 任何改变帧缓冲内容的操作（draw/clear/blit/drawPixels）都必须让像素读取缓存失效。
-    // 缓存只按 frameCount（swap 时递增）判新旧，而 PvZ 的 D3D 自检是"连续渲染多次、无 swap、
-    // 每次渲染后回读"：测试 1 回读填充缓存后，测试 2 的渲染不会递增 frameCount，导致其回读
-    // 命中缓存拿到测试 1 的像素，自检判 0x808080 期望不符 → 3D 加速被游戏禁用。
-    //
-    // 这里只标记失效、保留已分配的缓冲：draw 是高频操作，避免每次都 free、回读时再 malloc
-    // （缓存上限 256x256x4 = 256KB）；回读尺寸变化时 readPixels 会自行重新分配。
-    if (renderer->pixelReadCache) renderer->pixelReadCache->valid = false;
-}
-
 void GLRenderer_resetFrameCount(GLRenderer* renderer) {
     freePixelReadCache(renderer);
     renderer->frameCount = 0;
 }
 
-void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels, bool allowCache) {
+void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels) {
     int srcDataSize = width * height * 4;
     GLuint framebuffer = renderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)];
-    // with a pixel pack buffer bound, pixels is an offset into that buffer and not a pointer,
-    // so the read cache can neither be filled from it nor copied into it
     GLBuffer* pixelPackBuffer = GLBuffer_getBound(GL_PIXEL_PACK_BUFFER);
     PixelReadCache* pixelReadCache = renderer->pixelReadCache;
-    /* 缓存按 framebuffer + dataSize + 帧号判命中，这组键只对"读当前绑定的 READ
-       framebuffer"成立：内容变化由 draw/clear/blit 等操作经
-       GLRenderer_invalidatePixelReadCache 标记失效。getTexImage 读的是任意纹理，
-       它自建的临时 FBO 既绕过 clientState（槽位不变）又会因 glDeleteFramebuffers
-       回收而反复拿到同一个 id，键完全相同 → 不同纹理的回读会互相命中，表现为
-       多张文字纹理内容一致。故该路径传 allowCache=false。
-       绑定 pixel pack buffer 时 pixels 是偏移而非指针，缓存既不能填也不能拷出。 */
-    if (allowCache && pixelReadCache && pixelReadCache->valid && !pixelPackBuffer && x == 0 && y == 0 &&
+    if (pixelReadCache && !pixelPackBuffer && x == 0 && y == 0 &&
                           pixelReadCache->dataSize == srcDataSize &&
                           pixelReadCache->format == format &&
                           pixelReadCache->type == type &&
@@ -1657,13 +1395,13 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
         return;
     }
 
-    bool convert = format != GL_RGBA && format != GL_BGRA;
+    bool convert = (format != GL_RGBA && format != GL_BGRA) || (type != GL_UNSIGNED_BYTE);
     if (pixelPackBuffer && convert) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 
     char* srcData = convert ? malloc(srcDataSize) : pixels;
     glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, srcData);
 
-    bool cacheResult = allowCache && x == 0 && y == 0 && width <= 256 && height <= 256 && !convert && !pixelPackBuffer;
+    bool cacheResult = x == 0 && y == 0 && width <= 256 && height <= 256 && !convert && !pixelPackBuffer;
     if (!cacheResult) freePixelReadCache(renderer);
 
     if (pixelPackBuffer) {
@@ -1679,7 +1417,9 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
         type == GL_UNSIGNED_BYTE ||
         type == GL_UNSIGNED_INT_8_8_8_8 ||
         type == GL_UNSIGNED_INT_8_8_8_8_REV ||
-        type == GL_UNSIGNED_SHORT_5_6_5) {
+        type == GL_UNSIGNED_SHORT_5_6_5 ||
+        type == GL_UNSIGNED_SHORT_5_5_5_1 ||
+        type == GL_UNSIGNED_SHORT_1_5_5_5_REV) {
         char* dstData = pixelPackBuffer ? pixelPackBuffer->mappedData : pixels;
 
         switch (format) {
@@ -1691,13 +1431,8 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
                 break;
             case GL_RGB:
                 if (type == GL_UNSIGNED_SHORT_5_6_5) {
-                    for (int i = 0, j = 0; i < srcDataSize; i += 4, j += 2) {
-                        uint8_t r = srcData[i+0];
-                        uint8_t g = srcData[i+1];
-                        uint8_t b = srcData[i+2];
-
-                        dstData[j+0] = ((g & 0x1c) << 3) | (b >> 3);
-                        dstData[j+1] = (r & 0xf8) | (g >> 5);
+                    for (int i = 0, j = 0; i < srcDataSize; i += 4, j++) {
+                        ((GLushort*)dstData)[j] = pack_RGB8_to_RGB565(srcData[i+0], srcData[i+1], srcData[i+2]);
                     }
                 }
                 else {
@@ -1716,13 +1451,19 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
                 }
                 break;
             case GL_BGRA:
-                // dstData and srcData are the same buffer here, so keep red before overwriting it
-                for (int i = 0; i < srcDataSize; i += 4) {
-                    char red = srcData[i+0];
-                    dstData[i+0] = srcData[i+2];
-                    dstData[i+1] = srcData[i+1];
-                    dstData[i+2] = red;
-                    dstData[i+3] = srcData[i+3];
+                if (type == GL_UNSIGNED_SHORT_1_5_5_5_REV || type == GL_UNSIGNED_SHORT_5_5_5_1) {
+                    for (int i = 0, j = 0; i < srcDataSize; i += 4, j++) {
+                        ((GLushort*)dstData)[j] = pack_RGBA8_to_A1RGB5(srcData[i+0], srcData[i+1], srcData[i+2], srcData[i+3]);
+                    }
+                }
+                else {
+                    for (int i = 0; i < srcDataSize; i += 4) {
+                        char red = srcData[i+0];
+                        dstData[i+0] = srcData[i+2];
+                        dstData[i+1] = srcData[i+1];
+                        dstData[i+2] = red;
+                        dstData[i+3] = srcData[i+3];
+                    }
                 }
                 break;
             case GL_RGBA:
@@ -1734,7 +1475,6 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
     }
     else println("gladio:readPixels: unimplemented type %x", type);
 
-    // cache the pixels as the client got them, in the requested format
     if (cacheResult) {
         if (!pixelReadCache) renderer->pixelReadCache = pixelReadCache = calloc(1, sizeof(PixelReadCache));
         if (srcDataSize != pixelReadCache->dataSize) {
@@ -1746,7 +1486,6 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
         pixelReadCache->format = format;
         pixelReadCache->type = type;
         pixelReadCache->frameIndex = renderer->frameCount;
-        pixelReadCache->valid = true;
         memcpy(pixelReadCache->data, pixels, srcDataSize);
     }
 

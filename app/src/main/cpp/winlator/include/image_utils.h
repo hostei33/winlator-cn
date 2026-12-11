@@ -66,6 +66,9 @@ static inline void writeBMPImageFile(char* filename, int width, int height, uint
     filePutContents(filename, data.buffer, data.capacity);
 }
 
+/* 顶点/像素数据 BGRA→RGBA 原地交换（每像素只换 R/B 两字节）。
+   上游 gladio 已改用 GLColorSwap 计算着色器做 VBO 路径的交换，但客户端数组路径
+   （glColorPointer(GL_BGRA, ...) 经 socket 传原始数据）仍需 CPU 端交换。 */
 static inline void swapPixelsRedBlue(char* pixelData, int bytesPerPixel, int size) {
     if (bytesPerPixel == 0) bytesPerPixel = 4;
     for (int i = 0; i < size; i += bytesPerPixel) {

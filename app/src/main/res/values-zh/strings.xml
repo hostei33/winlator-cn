@@ -587,4 +587,6 @@
     <string name="external_launch_dir_not_found">目录不存在：%s</string>
     <string name="external_launch_no_free_drive">没有可用的盘符</string>
     <string name="external_launch_mount_conflict">一次启动最多挂载一个额外目录，或请求的盘符冲突</string>
+    <string name="async_pipeline_creation">异步管线创建</string>
+    <string name="file_location">文件位置</string>
 </resources>

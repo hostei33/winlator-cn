@@ -31,16 +31,12 @@ void gd_handle_glAlphaFunc(GLContext* context) {
 void gd_handle_glArrayElement(GLContext* context) {
     GLint i = ArrayBuffer_getInt(&context->inputBuffer);
 
-    // without a vertex array there is no vertex, and the other arrays must not shift the batch
-    GLVertexAttrib* attribs = currentRenderer->clientState.vao->attribs;
-    if (!attribs[POSITION_ARRAY_INDEX].state) return;
+    for (int j = 0, count = (MIN_VERTEX_ATTRIBS + MAX_TEXTURES); j < count; j++) readVertexArrayElement(context, j, i);
 
-    // keep the batch aligned (see GLRenderer_prepareBatchArrays)
-    GLRenderer_prepareBatchArrays(currentRenderer, 1);
-    for (int j = 0, count = (MIN_VERTEX_ATTRIBS + MAX_TEXTURES); j < count; j++) {
-        if (j == POSITION_ARRAY_INDEX || attribs[j].state == VERTEX_ATTRIB_LEGACY_ENABLED) readVertexArrayElement(context, j, i);
+    GLClientState* clientState = &currentRenderer->clientState;
+    if (clientState->vao->attribs[POSITION_ARRAY_INDEX].enabled) {
+        GLRenderer_addArrayElement(currentRenderer, currentRenderer->geometry.vertices.position-1);
     }
-    GLRenderer_addArrayElement(currentRenderer, currentRenderer->geometry.vertices.position-1);
 }
 
 void gd_handle_glAttachShader(GLContext* context) {
@@ -252,9 +248,8 @@ void gd_handle_glBlitFramebuffer(GLContext* context) {
     GLbitfield mask = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum filter = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
     glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
-    gd_presentIfFrontBufferBound(context);
+    presentIfFrontBufferBound(context);
 }
 
 void gd_handle_glBufferData(GLContext* context) {
@@ -328,7 +323,6 @@ void gd_handle_glClampColor(GLContext* context) {
 void gd_handle_glClear(GLContext* context) {
     GLbitfield mask = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
     glClear(mask);
 }
 
@@ -414,8 +408,16 @@ void gd_handle_glColor4f(GLContext* context) {
     GLfloat blue = ArrayBuffer_getFloat(&context->inputBuffer);
     GLfloat alpha = ArrayBuffer_getFloat(&context->inputBuffer);
 
-    const float newColor[] = {red, green, blue, alpha};
-    GLRenderer_setCurrentAttrib(currentRenderer, COLOR_ARRAY_INDEX, newColor);
+    currentRenderer->state.color[0] = red;
+    currentRenderer->state.color[1] = green;
+    currentRenderer->state.color[2] = blue;
+    currentRenderer->state.color[3] = alpha;
+
+    currentRenderer->geometry.colors.position++;
+    if (currentRenderer->state.colorMaterial.enabled) {
+        float color[] = {red, green, blue, alpha};
+        GLRenderer_setMaterialParams(currentRenderer, currentRenderer->state.colorMaterial.face, currentRenderer->state.colorMaterial.mode, color);
+    }
 }
 
 void gd_handle_glColorMask(GLContext* context) {
@@ -465,154 +467,32 @@ void gd_handle_glCompressedTexImage2D(GLContext* context) {
     GLint border = ArrayBuffer_getInt(&context->inputBuffer);
     GLint imageSize = ArrayBuffer_getInt(&context->inputBuffer);
 
-    target = parseTexTarget(target);
-    GLTexture* texture = GLTexture_getBound(target);
-
-    /* 透传判定：驱动支持 S3TC + 格式在白名单内 + 该纹理未要求自动生成 mip。
-       GLES 对压缩纹理调 glGenerateMipmap 是 INVALID_OPERATION，会静默丢掉整条 mip 链
-       （远处闪烁/摩尔纹，且 min filter 退化反而增大采样带宽），故这类纹理必须留在 CPU
-       解压路径。 */
-    bool useNative = false;
-    if (texture && imageSize > 0 && isCompressedFormat(internalformat) && GLRenderer_isS3TCPassthroughSupported()) {
-        if (texture->generateMipmap) {
-            /* generateMipmap 可能在首次压缩上传之后才被 glEnable 式地打开，此时纹理已被
-               锁定为原生压缩。要求自动生成 mip 时 guest 只上传 level 0，不存在 level 乱序
-               问题，故可安全地退出透传并清掉已有副本。 */
-            if (texture->compressedNative) GLTexture_clearCompressedLevels(texture);
-            texture->compressedModeDecided = true;
-            texture->compressedNative = false;
-        }
-        else if (!texture->compressedModeDecided) {
-            /* 首次上传时把判定锁定到整张纹理：同一张 GL 纹理混用压缩与非压缩 level 在
-               GLES 下非法，而 level 未必按 0→N 的顺序上传。 */
-            texture->compressedModeDecided = true;
-            texture->compressedNative = true;
-        }
-        useNative = texture->compressedNative;
-    }
-
-    if (useNative) {
-        /* 保存副本前校验 imageSize：BCDecoder_decode 会无条件按 ceil(w/4)*ceil(h/4)*blockSize
-           读取源缓冲，若副本按偏小的 imageSize 分配，之后 glGetTexImage 解压时会堆越界读
-           （旧路径的源是 64MB ring buffer，越界仍落在映射内存内，故此前不暴露）。
-           校验不通过时仍执行 GL 上传——尺寸不合法驱动自会按 INVALID_VALUE 拒绝——只是
-           不保存副本，让回读返回空数据而不是读越界。
-           注意 level 参数必须传 0：这里的 width/height 已经是该 level 的尺寸，而
-           getCompressedImageSize 内部还会做一次 >> level，传 level 会双重移位把所需字节数
-           算小 4^level 倍。（gl_renderer.c 里的调用点传的是 texture->width/height，那是
-           level-0 尺寸，所以才配 level 使用。） */
-        bool canStoreCopy = imageSize >= getCompressedImageSize(internalformat, width, height, 0);
-
-        GLBuffer* pixelUnpackBuffer = GLBuffer_getBound(GL_PIXEL_UNPACK_BUFFER);
-        if (pixelUnpackBuffer) {
-            uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
-            void* compressedData = pixelUnpackBuffer->mappedData + pointer;
-            glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, compressedData);
-            if (canStoreCopy) GLTexture_setCompressedLevel(texture, level, compressedData, imageSize);
-            gl_send(context->clientRing, REQUEST_CODE_GL_COMPRESSED_TEX_IMAGE2D, NULL, 0);
-        }
-        else {
-            void* compressedData = NULL;
-            RING_READ_BEGIN(context->serverRing, compressedData, imageSize);
-            glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, compressedData);
-            /* 必须在 RING_READ_END 之前保存副本：数据可能直接指向 ring 映射内存，
-               RING_READ_END 会推进 head 并释放跨环绕时的临时缓冲。 */
-            if (canStoreCopy) GLTexture_setCompressedLevel(texture, level, compressedData, imageSize);
-            RING_READ_END(context->serverRing);
-        }
-
-        if (level == 0) {
-            texture->width = width;
-            texture->height = height;
-            texture->originFormat = internalformat;
-        }
-        return;
-    }
-
     void* decompressedData = NULL;
     if (imageSize > 0) {
-        /* BCDecoder_decode / decompressTexImage2D 的签名里都没有长度参数，读取量恒为
-           ceil(w/4)*ceil(h/4)*blockSize，结构上无法尊重 imageSize。ring 环绕分支会
-           malloc 精确 imageSize 的紧缓冲，PBO 的 mappedData 也只有 size 字节，
-           imageSize 偏小即堆越界读。width/height 已是该 level 的尺寸，故 level 传 0。
-           校验不过时跳过解压，decompressedData 保持 NULL——与 imageSize==0 的既有行为
-           一致，glTexImage2D 会分配一张内容未定义的纹理。
-           仅对已知 S3TC 格式校验：getCompressedImageSize 对未知格式返回 width*height
-           这个无意义估值，据此跳过解压会改变原有语义，故此时 requiredSize 取 0 放行。 */
-        int requiredSize = isCompressedFormat(internalformat) ? getCompressedImageSize(internalformat, width, height, 0) : 0;
-
         GLBuffer* pixelUnpackBuffer = GLBuffer_getBound(GL_PIXEL_UNPACK_BUFFER);
         if (pixelUnpackBuffer) {
             uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
-            if (requiredSize <= 0 || pointer + (uint64_t)requiredSize <= (uint64_t)pixelUnpackBuffer->size) {
-                decompressedData = decompressTexImage2D(internalformat, width, height, pixelUnpackBuffer->mappedData + pointer, context->threadPool);
-            }
+            decompressedData = decompressTexImage2D(internalformat, width, height, pixelUnpackBuffer->mappedData + pointer, context->threadPool);
             gl_send(context->clientRing, REQUEST_CODE_GL_COMPRESSED_TEX_IMAGE2D, NULL, 0);
         }
         else {
             void* imageData = NULL;
             RING_READ_BEGIN(context->serverRing, imageData, imageSize);
-            /* 无论是否解压都必须走到 RING_READ_END，否则 ring 流会错位 */
-            if (imageData && imageSize >= requiredSize) {
-                decompressedData = decompressTexImage2D(internalformat, width, height, imageData, context->threadPool);
-            }
+            decompressedData = decompressTexImage2D(internalformat, width, height, imageData, context->threadPool);
             RING_READ_END(context->serverRing);
         }
     }
 
+    target = parseTexTarget(target);
     glTexImage2D(target, level, GL_BGRA, width, height, border, GL_BGRA, GL_UNSIGNED_BYTE, decompressedData);
     MEMFREE(decompressedData);
 
+    GLTexture* texture = GLTexture_getBound(target);
     if (texture && level == 0) {
         texture->width = width;
         texture->height = height;
         texture->originFormat = internalformat;
         if (texture->generateMipmap) glGenerateMipmap(target);
-    }
-}
-
-/* 把一块压缩子区域合并进已保存的 level 副本。DXT 的每个 4x4 块是独立编码的，块对齐时
-   可以直接按块行 memcpy，无需解压-改-重压。无法就地合并时（非块对齐、该 level 尚无副本、
-   或区域越界）丢弃副本：宁可让 glGetTexImage / glGetCompressedTexImage 返回空数据，也不
-   要留下与 GPU 侧不一致的过期内容。
-   注：D3D9 对 DXT 表面的 LockRect 本身就要求矩形块对齐（否则返回 D3DERR_INVALIDCALL，
-   wined3d 亦如此），因此丢弃分支在真实内容里几乎不可达，属防御性处理。 */
-static void mergeCompressedLevelRegion(GLTexture* texture, int level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, const void* data, int imageSize) {
-    /* 四个几何量必须为正：负 offset（如 -4）能通过 (x & 3)==0 的对齐检查，却会让下面的
-       dstPtr 落到副本缓冲之前造成堆下溢写；width/height 为 0 或负则会让 endOffset 的行
-       索引算出负值。GL 调用本身会按 INVALID_VALUE 拒绝这些参数，GPU 侧是安全的，需要
-       保护的只是 CPU 副本。 */
-    bool canMerge = level >= 0 && level < MAX_TEXTURE_LEVELS && texture->compressedLevel[level] != NULL &&
-                    xoffset >= 0 && yoffset >= 0 && width > 0 && height > 0 &&
-                    (xoffset & 3) == 0 && (yoffset & 3) == 0 && (width & 3) == 0 && (height & 3) == 0;
-
-    int blockSize = canMerge ? getS3TCBlockSize(texture->originFormat) : 0;
-    if (blockSize == 0) {
-        GLTexture_dropCompressedLevel(texture, level);
-        return;
-    }
-
-    int dstBlocksPerRow = (MAX(1, texture->width >> level) + 3) >> 2;
-    int srcBlocksPerRow = width >> 2;
-    int numRows = height >> 2;
-    int srcRowBytes = srcBlocksPerRow * blockSize;
-
-    /* 越界校验：源数据必须够 numRows 行，且目标块行/块列不得超出该 level 副本的范围 */
-    if (srcRowBytes * numRows > imageSize || (xoffset >> 2) + srcBlocksPerRow > dstBlocksPerRow) {
-        GLTexture_dropCompressedLevel(texture, level);
-        return;
-    }
-    int startOffset = ((yoffset >> 2) * dstBlocksPerRow + (xoffset >> 2)) * blockSize;
-    int endOffset = startOffset + ((numRows - 1) * dstBlocksPerRow + srcBlocksPerRow) * blockSize;
-    if (startOffset < 0 || endOffset > texture->compressedLevelSize[level]) {
-        GLTexture_dropCompressedLevel(texture, level);
-        return;
-    }
-
-    uint8_t* dstPtr = (uint8_t*)texture->compressedLevel[level] + startOffset;
-    const uint8_t* srcPtr = data;
-    for (int i = 0; i < numRows; i++, dstPtr += dstBlocksPerRow * blockSize, srcPtr += srcRowBytes) {
-        memcpy(dstPtr, srcPtr, srcRowBytes);
     }
 }
 
@@ -626,59 +506,23 @@ void gd_handle_glCompressedTexSubImage2D(GLContext* context) {
     GLenum format = ArrayBuffer_getInt(&context->inputBuffer);
     GLint imageSize = ArrayBuffer_getInt(&context->inputBuffer);
 
-    target = parseTexTarget(target);
-    GLTexture* texture = GLTexture_getBound(target);
-
-    /* GPU 侧是原生压缩格式时只能继续用压缩接口更新：对压缩纹理调 glTexSubImage2D 是
-       INVALID_OPERATION。 */
-    if (texture && texture->compressedNative && imageSize > 0) {
-        GLBuffer* pixelUnpackBuffer = GLBuffer_getBound(GL_PIXEL_UNPACK_BUFFER);
-        if (pixelUnpackBuffer) {
-            uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
-            void* compressedData = pixelUnpackBuffer->mappedData + pointer;
-            glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, compressedData);
-            mergeCompressedLevelRegion(texture, level, xoffset, yoffset, width, height, compressedData, imageSize);
-            gl_send(context->clientRing, REQUEST_CODE_GL_COMPRESSED_TEX_SUB_IMAGE2D, NULL, 0);
-        }
-        else {
-            void* compressedData = NULL;
-            RING_READ_BEGIN(context->serverRing, compressedData, imageSize);
-            glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, compressedData);
-            /* 必须在 RING_READ_END 之前合并：数据可能直接指向 ring 映射内存 */
-            mergeCompressedLevelRegion(texture, level, xoffset, yoffset, width, height, compressedData, imageSize);
-            RING_READ_END(context->serverRing);
-        }
-        return;
-    }
-
     void* decompressedData = NULL;
     if (imageSize > 0) {
-        /* 同 gd_handle_glCompressedTexImage2D：BCDecoder_decode 无长度参数，读取量恒为
-           ceil(w/4)*ceil(h/4)*blockSize，imageSize 偏小即堆越界读。此处 format 是压缩
-           格式、width/height 是子图像尺寸（已是该 level 的相对尺寸），故 level 传 0。
-           仅对已知 S3TC 格式校验，未知格式 requiredSize 取 0 放行以保持原有语义。 */
-        int requiredSize = isCompressedFormat(format) ? getCompressedImageSize(format, width, height, 0) : 0;
-
         GLBuffer* pixelUnpackBuffer = GLBuffer_getBound(GL_PIXEL_UNPACK_BUFFER);
         if (pixelUnpackBuffer) {
             uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
-            if (requiredSize <= 0 || pointer + (uint64_t)requiredSize <= (uint64_t)pixelUnpackBuffer->size) {
-                decompressedData = decompressTexImage2D(format, width, height, pixelUnpackBuffer->mappedData + pointer, context->threadPool);
-            }
+            decompressedData = decompressTexImage2D(format, width, height, pixelUnpackBuffer->mappedData + pointer, context->threadPool);
             gl_send(context->clientRing, REQUEST_CODE_GL_COMPRESSED_TEX_SUB_IMAGE2D, NULL, 0);
         }
         else {
             void* imageData = NULL;
             RING_READ_BEGIN(context->serverRing, imageData, imageSize);
-            /* 无论是否解压都必须走到 RING_READ_END，否则 ring 流会错位 */
-            if (imageData && imageSize >= requiredSize) {
-                decompressedData = decompressTexImage2D(format, width, height, imageData, context->threadPool);
-            }
+            decompressedData = decompressTexImage2D(format, width, height, imageData, context->threadPool);
             RING_READ_END(context->serverRing);
         }
     }
 
-    glTexSubImage2D(target, level, xoffset, yoffset, width, height, GL_BGRA, GL_UNSIGNED_BYTE, decompressedData);
+    glTexSubImage2D(parseTexTarget(target), level, xoffset, yoffset, width, height, GL_BGRA, GL_UNSIGNED_BYTE, decompressedData);
     MEMFREE(decompressedData);
 }
 
@@ -898,27 +742,17 @@ void gd_handle_glDisableClientState(GLContext* context) {
 
     GLClientState* clientState = &currentRenderer->clientState;
     if (array == GL_TEXTURE_COORD_ARRAY) {
-        GLVertexArrayObject_setAttribState(clientState, TEXCOORD_ARRAY_INDEX + clientState->activeTexCoord, VERTEX_ATTRIB_DISABLED, false);
+        GLVertexArrayObject_setAttribState(clientState, TEXCOORD_ARRAY_INDEX + clientState->activeTexCoord, false);
     }
-    else GLVertexArrayObject_setAttribState(clientState, array, VERTEX_ATTRIB_DISABLED, false);
-
-    if (clientState->program || GLRenderer_useARBProgram(currentRenderer, false)) {
-        int index = GLClientState_getArrayIndex(array);
-        if (clientState->program) {
-            index = clientState->program->location.attributes[index];
-        }
-        else index = clientState->arbProgram[0]->material->location.attributes[index];
-        GLRenderer_disableVertexAttribute(currentRenderer, index);
-    }
+    else GLVertexArrayObject_setAttribState(clientState, array, false);
 }
 
 void gd_handle_glDisableVertexAttribArray(GLContext* context) {
     GLuint index = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLClientState* clientState = &currentRenderer->clientState;
-    if (index < VERTEX_ATTRIB_COUNT) GLVertexArrayObject_setAttribState(clientState, index, VERTEX_ATTRIB_DISABLED, false);
-    if (GLRenderer_useARBProgram(currentRenderer, false)) index = clientState->arbProgram[0]->material->location.attributes[index];
-    glDisableVertexAttribArray(index);
+    GLVertexArrayObject_setAttribState(clientState, GENERIC_VERTEX_ARRAY_INDEX+index, false);
+    GLRenderer_disableVertexAttribute(currentRenderer, index);
 }
 
 void gd_handle_glDisablei(GLContext* context) {
@@ -947,10 +781,7 @@ void gd_handle_glDrawArrays(GLContext* context) {
     GLint first = ArrayBuffer_getInt(&context->inputBuffer);
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    if (readUnboundVertexArrays(context, mode, count, NULL, GL_NONE)) return;
-    glDrawArrays(mode, first, count);
+    DRAW_ARRAYS_WRAP(glDrawArrays(mode, first, count));
 }
 
 void gd_handle_glDrawArraysInstanced(GLContext* context) {
@@ -959,10 +790,7 @@ void gd_handle_glDrawArraysInstanced(GLContext* context) {
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
     GLsizei instancecount = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    if (readUnboundVertexArrays(context, mode, count, NULL, GL_NONE)) return;
-    glDrawArraysInstanced(mode, first, count, instancecount);
+    DRAW_ARRAYS_WRAP(glDrawArraysInstanced(mode, first, count, instancecount));
 }
 
 void gd_handle_glDrawBuffer(GLContext* context) {
@@ -983,11 +811,7 @@ void gd_handle_glDrawElements(GLContext* context) {
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElements(mode, count, type, indices);
+    DRAW_ELEMENTS_WRAP(glDrawElements(mode, count, type, indices));
 }
 
 void gd_handle_glDrawElementsBaseVertex(GLContext* context) {
@@ -996,11 +820,7 @@ void gd_handle_glDrawElementsBaseVertex(GLContext* context) {
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
     GLint basevertex = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElementsBaseVertex(mode, count, type, indices, basevertex);
+    DRAW_ELEMENTS_BASE_VERTEX_WRAP(glDrawElementsBaseVertex(mode, count, type, indices, basevertex));
 }
 
 void gd_handle_glDrawElementsInstanced(GLContext* context) {
@@ -1009,11 +829,7 @@ void gd_handle_glDrawElementsInstanced(GLContext* context) {
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
     GLsizei instancecount = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElementsInstanced(mode, count, type, indices, instancecount);
+    DRAW_ELEMENTS_WRAP(glDrawElementsInstanced(mode, count, type, indices, instancecount));
 }
 
 void gd_handle_glDrawElementsInstancedBaseVertex(GLContext* context) {
@@ -1023,11 +839,7 @@ void gd_handle_glDrawElementsInstancedBaseVertex(GLContext* context) {
     GLsizei instancecount = ArrayBuffer_getInt(&context->inputBuffer);
     GLint basevertex = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex);
+    DRAW_ELEMENTS_BASE_VERTEX_WRAP(glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex));
 }
 
 void gd_handle_glDrawPixels(GLContext* context) {
@@ -1039,7 +851,6 @@ void gd_handle_glDrawPixels(GLContext* context) {
 
     void* pixels = NULL;
     RING_READ_BEGIN(context->serverRing, pixels, imageSize);
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
     GLRenderer_drawPixels(currentRenderer, width, height, format, type, pixels);
     RING_READ_END(context->serverRing);
 }
@@ -1051,11 +862,7 @@ void gd_handle_glDrawRangeElements(GLContext* context) {
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawRangeElements(mode, start, end, count, type, indices);
+    DRAW_ELEMENTS_WRAP(glDrawRangeElements(mode, start, end, count, type, indices));
 }
 
 void gd_handle_glDrawRangeElementsBaseVertex(GLContext* context) {
@@ -1066,11 +873,7 @@ void gd_handle_glDrawRangeElementsBaseVertex(GLContext* context) {
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
     GLint basevertex = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLRenderer_invalidatePixelReadCache(currentRenderer);
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex);
+    DRAW_ELEMENTS_BASE_VERTEX_WRAP(glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex));
 }
 
 void gd_handle_glEdgeFlag(GLContext* context) {
@@ -1097,28 +900,19 @@ void gd_handle_glEnableClientState(GLContext* context) {
     GLenum array = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLClientState* clientState = &currentRenderer->clientState;
-    if (GLBuffer_getBound(GL_ARRAY_BUFFER) && (clientState->program || GLRenderer_useARBProgram(currentRenderer, false))) {
-        int index = GLClientState_getArrayIndex(array);
-        if (clientState->program) {
-            index = clientState->program->location.attributes[index];
-        }
-        else index = clientState->arbProgram[0]->material->location.attributes[index];
-        GLRenderer_enableVertexAttribute(currentRenderer, index);
+    clientState->needsPrepareVertexAttribsForDraw = true;
+    if (array == GL_TEXTURE_COORD_ARRAY) {
+        GLVertexArrayObject_setAttribState(clientState, TEXCOORD_ARRAY_INDEX + clientState->activeTexCoord, true);
     }
-    else {
-        if (array == GL_TEXTURE_COORD_ARRAY) {
-            GLVertexArrayObject_setAttribState(clientState, TEXCOORD_ARRAY_INDEX + clientState->activeTexCoord, VERTEX_ATTRIB_LEGACY_ENABLED, false);
-        }
-        else GLVertexArrayObject_setAttribState(clientState, array, VERTEX_ATTRIB_LEGACY_ENABLED, false);
-    }
+    else GLVertexArrayObject_setAttribState(clientState, array, true);
 }
 
 void gd_handle_glEnableVertexAttribArray(GLContext* context) {
     GLuint index = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLClientState* clientState = &currentRenderer->clientState;
-    if (GLRenderer_useARBProgram(currentRenderer, false)) index = clientState->arbProgram[0]->material->location.attributes[index];
-    glEnableVertexAttribArray(index);
+    GLVertexArrayObject_setAttribState(&currentRenderer->clientState, GENERIC_VERTEX_ARRAY_INDEX+index, true);
+    GLRenderer_enableVertexAttribute(currentRenderer, index);
 }
 
 void gd_handle_glEnablei(GLContext* context) {
@@ -1204,14 +998,11 @@ void gd_handle_glFinish(GLContext* context) {
 #ifndef SKIP_GL_FINISH
     glFinish();
 #endif
-    gd_presentIfFrontBufferBound(context);
-
     gl_send(context->clientRing, REQUEST_CODE_GL_FINISH, NULL, 0);
 }
 
 void gd_handle_glFlush(GLContext* context) {
     glFlush();
-    gd_presentIfFrontBufferBound(context);
 }
 
 void gd_handle_glFlushMappedBufferRange(GLContext* context) {
@@ -1220,13 +1011,11 @@ void gd_handle_glFlushMappedBufferRange(GLContext* context) {
     GLsizeiptr length = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLBuffer* buffer = GLBuffer_getBound(target);
-    if (buffer) {
-        if (buffer->mappedData) {
-            void* dstData = glMapBufferRange(target, offset, length, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-            if (dstData) {
-                memcpy(dstData, buffer->mappedData + offset, length);
-                glUnmapBuffer(target);
-            }
+    if (buffer && buffer->mappedData) {
+        void* dstData = glMapBufferRange(target, offset, length, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        if (dstData) {
+            memcpy(dstData, buffer->mappedData + offset, length);
+            glUnmapBuffer(target);
         }
     }
 
@@ -1357,7 +1146,7 @@ void gd_handle_glGenProgramsARB(GLContext* context) {
     GLsizei n = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLuint programs[n];
-    for (int i = 0; i < n; i++) programs[i] = ARBProgram_create()->id;
+    for (int i = 0; i < n; i++) programs[i] = ARBProgram_create();
     gl_send(context->clientRing, REQUEST_CODE_GL_GEN_PROGRAMS_ARB, programs, sizeof(programs));
 }
 
@@ -1617,7 +1406,15 @@ void gd_handle_glGetObjectParameterfvARB(GLContext* context) {
 }
 
 void gd_handle_glGetObjectParameterivARB(GLContext* context) {
-    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glGetObjectParameterivARB");
+    GLuint obj = ArrayBuffer_getInt(&context->inputBuffer);
+    GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
+
+    GLint params = 0;
+    if (ShaderConverter_getProgram(obj)) {
+        ShaderConverter_getProgramiv(obj, pname, &params);
+    }
+    else ShaderConverter_getShaderiv(obj, pname, &params);
+    gl_send(context->clientRing, REQUEST_CODE_GL_GET_OBJECT_PARAMETERIV_ARB, &params, sizeof(GLint));
 }
 
 void gd_handle_glGetPixelMapfv(GLContext* context) {
@@ -2239,9 +2036,13 @@ void gd_handle_glMultiTexCoord4f(GLContext* context) {
     GLfloat q = ArrayBuffer_getFloat(&context->inputBuffer);
 
     int index = target - GL_TEXTURE0;
-    if (index >= 0 && index < MAX_TEXTURES) {
-        const float texCoord[] = {s, t, r, q};
-        GLRenderer_setCurrentAttrib(currentRenderer, TEXCOORD_ARRAY_INDEX + index, texCoord);
+    if (index < MAX_TEXTURES) {
+        float* texCoord = currentRenderer->state.texCoords[index];
+        texCoord[0] = s;
+        texCoord[1] = t;
+        texCoord[2] = r;
+        texCoord[3] = q;
+        currentRenderer->geometry.texCoords[index].position++;
     }
 }
 
@@ -2257,8 +2058,11 @@ void gd_handle_glNormal3f(GLContext* context) {
     GLfloat ny = ArrayBuffer_getFloat(&context->inputBuffer);
     GLfloat nz = ArrayBuffer_getFloat(&context->inputBuffer);
 
-    const float normal[] = {nx, ny, nz};
-    GLRenderer_setCurrentAttrib(currentRenderer, NORMAL_ARRAY_INDEX, normal);
+    currentRenderer->state.normal[0] = nx;
+    currentRenderer->state.normal[1] = ny;
+    currentRenderer->state.normal[2] = nz;
+
+    currentRenderer->geometry.normals.position++;
 }
 
 void gd_handle_glNormalPointer(GLContext* context) {
@@ -2513,7 +2317,7 @@ void gd_handle_glReadPixels(GLContext* context) {
     GLBuffer* pixelPackBuffer = GLBuffer_getBound(GL_PIXEL_PACK_BUFFER);
     if (pixelPackBuffer) {
         uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
-        GLRenderer_readPixels(currentRenderer, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (void*)pointer, true);
+        GLRenderer_readPixels(currentRenderer, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (void*)pointer);
     }
     else {
         int imageSize = computeTexImageDataSize(format, type, width, height, 1);
@@ -2521,7 +2325,7 @@ void gd_handle_glReadPixels(GLContext* context) {
 
         if (imageSize > 0) {
             RING_WRITE_BEGIN(context->clientRing, imageSize);
-            GLRenderer_readPixels(currentRenderer, x, y, width, height, format, type, ringData, true);
+            GLRenderer_readPixels(currentRenderer, x, y, width, height, format, type, ringData);
             RING_WRITE_END(context->clientRing);
         }
     }
@@ -2711,8 +2515,12 @@ void gd_handle_glTexCoord4f(GLContext* context) {
     GLfloat r = ArrayBuffer_getFloat(&context->inputBuffer);
     GLfloat q = ArrayBuffer_getFloat(&context->inputBuffer);
 
-    const float texCoord[] = {s, t, r, q};
-    GLRenderer_setCurrentAttrib(currentRenderer, TEXCOORD_ARRAY_INDEX, texCoord);
+    float* texCoord = currentRenderer->state.texCoords[0];
+    texCoord[0] = s;
+    texCoord[1] = t;
+    texCoord[2] = r;
+    texCoord[3] = q;
+    currentRenderer->geometry.texCoords[0].position++;
 }
 
 void gd_handle_glTexCoordPointer(GLContext* context) {
@@ -2802,11 +2610,6 @@ void gd_handle_glTexImage2D(GLContext* context) {
 
     GLTexture* texture = GLTexture_getBound(target);
     if (texture && level == 0) {
-        /* glTexImage2D 会整体重新指定纹理存储，此后 GPU 侧不再是压缩格式。必须清除透传
-           状态，否则 glGetTexImage 会错误地走"解压 CPU 副本"分支。这也覆盖了 guest 用压缩
-           internalformat 但 imageSize==0 做纯分配的情形（convertTexImageFormat 会把它转成
-           GL_BGRA 分配）。 */
-        GLTexture_clearCompressedLevels(texture);
         texture->width = width;
         texture->height = height;
         texture->originFormat = originFormat;
@@ -3308,17 +3111,11 @@ void gd_handle_glVertexAttrib4Nub(GLContext* context) {
     GLubyte z = ArrayBuffer_get(&context->inputBuffer);
     GLubyte w = ArrayBuffer_get(&context->inputBuffer);
 
-    // wined3d 的 generic_d3dcolor 用本函数设置立即模式顶点色；GLES 无 glVertexAttrib4Nub，
-    // 用 4f 按 Nub 语义（归一化）等价实现（wined3d 已按 RGBA 顺序提取分量）。
-    // 原实现为空函数，会使依赖立即模式顶点色的绘制取到默认值。
-    glVertexAttrib4f(index, x / 255.0f, y / 255.0f, z / 255.0f, w / 255.0f);
+    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glVertexAttrib4Nub");
 }
 
 void gd_handle_glVertexAttrib4Nubv(GLContext* context) {
-    GLuint index = ArrayBuffer_getInt(&context->inputBuffer);
-    GLubyte* v = (GLubyte*)ArrayBuffer_getBytes(&context->inputBuffer, 4);
-
-    glVertexAttrib4f(index, v[0] / 255.0f, v[1] / 255.0f, v[2] / 255.0f, v[3] / 255.0f);
+    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glVertexAttrib4Nubv");
 }
 
 void gd_handle_glVertexAttrib4Nuiv(GLContext* context) {
@@ -3474,41 +3271,21 @@ void gd_handle_glVertexAttribPointer(GLContext* context) {
     GLsizei stride = ArrayBuffer_getInt(&context->inputBuffer);
     uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLClientState* clientState = &currentRenderer->clientState;
     if (index < VERTEX_ATTRIB_COUNT) {
-        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[index];
-        if (!GLBuffer_getBound(GL_ARRAY_BUFFER) || size == GL_BGRA) {
-            vertexAttrib->type = type;
-            vertexAttrib->size = size;
-            vertexAttrib->normalized = normalized;
-            vertexAttrib->stride = stride;
-            vertexAttrib->pointer = size == GL_BGRA ? (void*)pointer : NULL;
-            vertexAttrib->boundArrayBuffer = 0;
-            GLVertexArrayObject_setAttribState(clientState, index, VERTEX_ATTRIB_ENABLED, false);
-            return;
-        }
-        else GLVertexArrayObject_setAttribState(clientState, index, VERTEX_ATTRIB_DISABLED, true);
-
-        if (GLRenderer_useARBProgram(currentRenderer, false)) index = clientState->arbProgram[0]->material->location.attributes[index];
-    }
-    else if (index >= INT32_MAX) {
-        int arrayIdx = index - INT32_MAX;
-        if (clientState->program) {
-            index = clientState->program->location.attributes[arrayIdx];
-        }
-        else if (GLRenderer_useARBProgram(currentRenderer, false)) {
-            index = clientState->arbProgram[0]->material->location.attributes[arrayIdx];
-        }
-        GLRenderer_enableVertexAttribute(currentRenderer, index);
-
-        GLVertexArrayObject_setAttribState(clientState, arrayIdx, VERTEX_ATTRIB_DISABLED, true);
-        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[arrayIdx];
+        GLClientState* clientState = &currentRenderer->clientState;
+        GLBuffer* arrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER);
+        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[GENERIC_VERTEX_ARRAY_INDEX+index];
         vertexAttrib->type = type;
         vertexAttrib->size = size;
         vertexAttrib->normalized = normalized;
         vertexAttrib->stride = stride;
         vertexAttrib->pointer = (void*)pointer;
-        vertexAttrib->boundArrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER)->id;
+        vertexAttrib->boundBuffer = arrayBuffer ? arrayBuffer->id : 0;
+
+        if ((!arrayBuffer || size == GL_BGRA) || clientState->needsPrepareVertexAttribsForDraw) {
+            clientState->needsPrepareVertexAttribsForDraw = true;
+            return;
+        }
     }
 
     glVertexAttribPointer(index, size, type, normalized, stride, (const void*)pointer);

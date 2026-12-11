@@ -26,6 +26,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 public abstract class RootFSInstaller {
+    // 本地 rootfs 是定制包（wine 10.10 custom / 字体 / CA 证书等），assets/rootfs.tzst
+    // 未随上游更新；版本号保持 23，避免已安装用户被无谓地全量重装 rootfs。
     public static final byte LATEST_VERSION = 23; // TODO increment it on rootfs update
     public static final byte UPDATE_WINEPREFIX_VERSION = 16; // set it if main wine version change
     public static final String FILENAME = "rootfs.tzst";

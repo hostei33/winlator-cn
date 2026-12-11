@@ -54,6 +54,7 @@ typedef struct ShaderMaterial {
         int attributes[VERTEX_ATTRIB_COUNT];
         int projectionMatrix;
         int modelViewMatrix;
+        int modelViewProjectionMatrix;
         int textureMatrix;
         int alphaTest;
         int useTexture;
@@ -64,9 +65,8 @@ typedef struct ShaderMaterial {
 
         int lights[MAX_LIGHTS][7];
         int numLights;
-        int lightModelAmbient;
+        int lightModel[3];
         int colorMaterial;
-        int twoSide;
 
         int materials[2][5];
     } location;
@@ -85,6 +85,7 @@ typedef struct ShaderMaterial {
         bool samplersSet;
         float modelViewMatrix[16];
         float projectionMatrix[16];
+        float modelViewProjectionMatrix[16];
         float textureMatrix[16];
         /* 每个纹理单元两组：整型 = mode + combineRGBA[2] + sourceRGBA[4] + operandRGBA[4]，
            浮点 = color[4] + rgbaScale[2] + lodBias。用扁平数组而非结构体，避免结构体填充
@@ -97,8 +98,9 @@ typedef struct ShaderMaterial {
         int numLights;
         float lights[MAX_LIGHTS][21];
         float lightModelAmbient[3];
+        int lightModelTwoSide;
+        int lightModelLocalViewer;
         float colorMaterial[8];
-        float twoSide;
         float materials[2][14];
     } cache;
 } ShaderMaterial;

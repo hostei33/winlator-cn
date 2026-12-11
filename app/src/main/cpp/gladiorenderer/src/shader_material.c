@@ -17,10 +17,12 @@ static void setupMaterial(ShaderMaterial* material, MaterialOptions* options) {
     if (options->transformVertex) {
         material->location.modelViewMatrix = glGetUniformLocation(material->program, "gd_ModelViewMatrix");
         material->location.projectionMatrix = glGetUniformLocation(material->program, "gd_ProjectionMatrix");
+        material->location.modelViewProjectionMatrix = glGetUniformLocation(material->program, "gd_ModelViewProjectionMatrix");
     }
     else {
         material->location.modelViewMatrix = -1;
         material->location.projectionMatrix = -1;
+        material->location.modelViewProjectionMatrix = -1;
     }
 
     if (options->numTextures >= 1) {
@@ -73,9 +75,13 @@ static void setupMaterial(ShaderMaterial* material, MaterialOptions* options) {
             }
         }
         material->location.numLights = glGetUniformLocation(material->program, "numLights");
-        material->location.lightModelAmbient = glGetUniformLocation(material->program, "gd_LightModelAmbient");
         material->location.colorMaterial = glGetUniformLocation(material->program, "gd_ColorMaterial");
-        material->location.twoSide = glGetUniformLocation(material->program, "gd_TwoSide");
+
+        const char* lightModelStructNames[] = {"ambient", "twoSide", "localViewer"};
+        for (int i = 0; i < ARRAY_SIZE(lightModelStructNames); i++) {
+            sprintf(uniformName, "gd_LightModel.%s", lightModelStructNames[i]);
+            material->location.lightModel[i] = glGetUniformLocation(material->program, uniformName);
+        }
 
         const char* materialStructNames[] = {"ambient", "diffuse", "specular", "emission", "alpha"};
         for (int i = 0; i < 2; i++) {
@@ -99,6 +105,7 @@ static const char* getVertexShaderHead() {
     "#if GD_TRANSFORM_VERTEX\n"
         "uniform mat4 gd_ProjectionMatrix;\n"
         "uniform mat4 gd_ModelViewMatrix;\n"
+        "uniform mat4 gd_ModelViewProjectionMatrix;\n"
     "#endif\n"
 
     "#if GD_MAX_LIGHTS > 0\n"
@@ -120,23 +127,25 @@ static const char* getVertexShaderHead() {
             "float alpha;\n"
         "};\n"
 
+        "struct LightModel {\n"
+            "vec3 ambient;\n"
+            "int twoSide;\n"
+            "int localViewer;\n"
+        "};\n"
+
         "uniform Light lights[GD_MAX_LIGHTS];\n"
         "uniform int numLights;\n"
-        "uniform vec3 gd_LightModelAmbient;\n"
+        "uniform LightModel gd_LightModel;\n"
         "uniform Material materials[2];\n"
-        // GL_COLOR_MATERIAL per face: 1.0 = the vertex color replaces ambient/diffuse/specular/emission
         "uniform vec4 gd_ColorMaterial[2];\n"
-        "uniform float gd_TwoSide;\n"
         "out vec4 gd_BackColor;\n"
 
-        // attenuation only applies to positional lights
         "float getLightAttenuation(Light light, vec3 viewPosition) {\n"
             "if (light.position.w == 0.0) return 1.0;\n"
             "float distance = length(light.position.xyz - viewPosition);\n"
             "return 1.0 / (light.attenuation.x + light.attenuation.y * distance + light.attenuation.z * (distance * distance));\n"
         "}\n"
 
-        // a cutoff below 180 degrees makes a spot light, also with an exponent of 0
         "float computeSpotIntensity(Light light, vec3 lightDirection) {\n"
             "if (light.position.w == 0.0 || light.spotCutoffExponent.x >= 3.14) return 1.0;\n"
             "float angleCos = dot(-light.spotDirection, lightDirection);\n"
@@ -177,25 +186,29 @@ static const char* getVertexShaderHead() {
 static const char* getVertexShaderBody() {
     return
     "#if GD_MAX_LIGHTS > 0\n"
-        // per-vertex lighting of one face as in GL: the result replaces the vertex color, which only
-        // contributes through GL_COLOR_MATERIAL; the alpha is the one of the diffuse material color
-        "vec4 computeLighting(vec3 n, int face, vec3 viewPosition) {\n"
+        "vec4 computeLighting(vec3 normal, int face, vec3 viewPosition) {\n"
             "vec4 cm = gd_ColorMaterial[face];\n"
             "vec3 mAmbient = mix(materials[face].ambient, gd_Color.rgb, cm.x);\n"
             "vec3 mDiffuse = mix(materials[face].diffuse, gd_Color.rgb, cm.y);\n"
             "float mAlpha = mix(materials[face].alpha, gd_Color.a, cm.y);\n"
             "vec3 mSpecular = mix(materials[face].specular.rgb, gd_Color.rgb, cm.z);\n"
-            "vec3 lit = mix(materials[face].emission, gd_Color.rgb, cm.w) + gd_LightModelAmbient * mAmbient;\n"
-            "vec3 viewDirection = normalize(-viewPosition);\n"
+            "vec3 lit = mix(materials[face].emission, gd_Color.rgb, cm.w) + gd_LightModel.ambient * mAmbient;\n"
+            "vec3 viewDirection = gd_LightModel.localViewer != 0 ? normalize(-viewPosition) : vec3(0.0, 0.0, 1.0);\n"
             "float shininess = materials[face].specular.w;\n"
+
             "for (int i = 0; i < numLights; i++) {\n"
                 "vec3 lightDirection = getLightDirection(lights[i], viewPosition);\n"
                 "float factor = computeSpotIntensity(lights[i], lightDirection) * getLightAttenuation(lights[i], viewPosition);\n"
-                "float NdotL = max(dot(n, lightDirection), 0.0);\n"
+                "float NdotL = max(dot(normal, lightDirection), 0.0);\n"
                 "vec3 contribution = lights[i].ambient * mAmbient + NdotL * lights[i].diffuse * mDiffuse;\n"
                 "if (NdotL > 0.0) {\n"
-                    "vec3 halfVector = normalize(lightDirection + viewDirection);\n"
-                    "contribution += pow(max(dot(n, halfVector), 0.0001), shininess) * lights[i].specular * mSpecular;\n"
+                    "vec3 halfwayVector = normalize(lightDirection + viewDirection);\n"
+                    // 不能写成 max(dot,0.0001)：shininess==0 时 pow(0.0001,0)==1，背光面
+                    // 会出现整片假高光；而 max(dot,0.0) 又会让 Adreno 的 pow(0.0,0.0)
+                    // 产出 NaN（NaN×0 穿过全 0 的 specular 乘法污染累加器，黑剪影）。
+                    // 显式分支才是 Mesa 语义：底数<=0 时镜面项恒为 0。
+                    "float specularDot = dot(normal, halfwayVector);\n"
+                    "contribution += (specularDot > 0.0 ? pow(specularDot, shininess) : 0.0) * lights[i].specular * mSpecular;\n"
                 "}\n"
                 "lit += factor * contribution;\n"
             "}\n"
@@ -216,12 +229,10 @@ static const char* getVertexShaderBody() {
             "vec4 position = gd_Vertex;\n"
         "#endif\n"
 
-        // with GL_LIGHT_MODEL_TWO_SIDE the back face is lit as well, and the fragment shader picks
-        // the color by the orientation of the primitive like GL does
         "#if GD_MAX_LIGHTS > 0\n"
             "vec3 mvNormal = normalize(vec3(gd_ModelViewMatrix * vec4(gd_Normal, 0.0)));\n"
             "gd_FrontColor = computeLighting(mvNormal, 0, position.xyz);\n"
-            "gd_BackColor = gd_TwoSide > 0.5 ? computeLighting(-mvNormal, 1, position.xyz) : gd_FrontColor;\n"
+            "gd_BackColor = gd_LightModel.twoSide != 0 ? computeLighting(-mvNormal, 1, position.xyz) : gd_FrontColor;\n"
         "#endif\n"
 
         "#if GD_FOG\n"
@@ -229,9 +240,9 @@ static const char* getVertexShaderBody() {
         "#endif\n"
 
         "#if GD_TRANSFORM_VERTEX\n"
-            "gl_Position = gd_ProjectionMatrix * position;\n"
+            "gl_Position = gd_ModelViewProjectionMatrix * gd_Vertex;\n"
         "#else\n"
-            "gl_Position = position;\n"
+            "gl_Position = gd_Vertex;\n"
         "#endif\n"
 
             "if (gd_Point.size > 0.0) gl_PointSize = clamp(gd_Point.size * getPointSizeAttenuation(gd_Point, position.xyz), gd_Point.sizeMin, gd_Point.sizeMax);\n"
@@ -585,12 +596,11 @@ void ShaderMaterial_destroy(ShaderMaterial* material) {
 }
 
 static void setLightUniforms(GLRenderer* renderer, ShaderMaterial* material) {
-    /* 先把启用中的灯按紧凑顺序打包进暂存区，再与缓存整体比较。不能逐盏比较：灯的
-       启用/禁用会改变紧凑索引 j，"第 j 盏换成了另一盏"逐盏比较是发现不了的。
-       每盏 21 个 float = ambient3 + diffuse3 + specular3 + position4 + attenuation3 +
-       spotCutoffExponent2 + spotDirection3，与下面 glUniform* 的分量数一一对应。 */
-    float staged[MAX_LIGHTS][21];
     int numLights = 0;
+    /* 先打包到栈上再与 cache 比较，相同则整组跳过。每盏 21 个 float = ambient3 +
+       diffuse3 + specular3 + position4 + attenuation3 + spotCutoffExponent2 +
+       spotDirection3，与下面 glUniform* 的分量数一一对应。 */
+    float staged[MAX_LIGHTS][21];
     for (int i = 0; i < MAX_LIGHTS; i++) {
         GLLight* light = &renderer->lights[i];
         if (!light->enabled) continue;
@@ -607,26 +617,29 @@ static void setLightUniforms(GLRenderer* renderer, ShaderMaterial* material) {
     /* 上游新增的三组光照状态（场景环境光、COLOR_MATERIAL 逐面掩码、双面光照开关）
        同样走值缓存：它们在一次 immediate batch 内几乎不变，逐 batch 下发是纯开销。 */
     float lightModelAmbient[3];
-    memcpy(lightModelAmbient, renderer->state.lightModelAmbient, sizeof(lightModelAmbient));
+    memcpy(lightModelAmbient, renderer->state.lightModel.ambient, sizeof(lightModelAmbient));
+    int lightModelTwoSide = renderer->state.lightModel.twoSide ? 1 : 0;
+    int lightModelLocalViewer = renderer->state.lightModel.localViewer ? 1 : 0;
+
     float colorMaterial[8] = {0};
     if (renderer->state.colorMaterial.enabled) {
         GLenum face = renderer->state.colorMaterial.face;
         GLenum mode = renderer->state.colorMaterial.mode;
         for (int i = 0; i < 2; i++) {
             if ((i == 0 && face == GL_BACK) || (i == 1 && face == GL_FRONT)) continue;
-            colorMaterial[i * 4 + 0] = mode == GL_AMBIENT || mode == GL_AMBIENT_AND_DIFFUSE ? 1.0f : 0.0f;
-            colorMaterial[i * 4 + 1] = mode == GL_DIFFUSE || mode == GL_AMBIENT_AND_DIFFUSE ? 1.0f : 0.0f;
-            colorMaterial[i * 4 + 2] = mode == GL_SPECULAR ? 1.0f : 0.0f;
-            colorMaterial[i * 4 + 3] = mode == GL_EMISSION ? 1.0f : 0.0f;
+            colorMaterial[i*4+0] = mode == GL_AMBIENT || mode == GL_AMBIENT_AND_DIFFUSE ? 1.0f : 0.0f;
+            colorMaterial[i*4+1] = mode == GL_DIFFUSE || mode == GL_AMBIENT_AND_DIFFUSE ? 1.0f : 0.0f;
+            colorMaterial[i*4+2] = mode == GL_SPECULAR ? 1.0f : 0.0f;
+            colorMaterial[i*4+3] = mode == GL_EMISSION ? 1.0f : 0.0f;
         }
     }
-    float twoSide = renderer->state.lightModelTwoSide ? 1.0f : 0.0f;
 
     if (material->cache.valid && material->cache.numLights == numLights &&
         memcmp(material->cache.lights, staged, numLights * sizeof(staged[0])) == 0 &&
         memcmp(material->cache.lightModelAmbient, lightModelAmbient, sizeof(lightModelAmbient)) == 0 &&
-        memcmp(material->cache.colorMaterial, colorMaterial, sizeof(colorMaterial)) == 0 &&
-        material->cache.twoSide == twoSide) {
+        material->cache.lightModelTwoSide == lightModelTwoSide &&
+        material->cache.lightModelLocalViewer == lightModelLocalViewer &&
+        memcmp(material->cache.colorMaterial, colorMaterial, sizeof(colorMaterial)) == 0) {
         return;
     }
 
@@ -641,44 +654,33 @@ static void setLightUniforms(GLRenderer* renderer, ShaderMaterial* material) {
         glUniform3fv(material->location.lights[j][6], 1, src + 18);
     }
     glUniform1i(material->location.numLights, numLights);
-    glUniform3fv(material->location.lightModelAmbient, 1, lightModelAmbient);
+    glUniform3fv(material->location.lightModel[0], 1, lightModelAmbient);
+    glUniform1i(material->location.lightModel[1], lightModelTwoSide);
+    glUniform1i(material->location.lightModel[2], lightModelLocalViewer);
     // GL_COLOR_MATERIAL: which material colors of each face follow the vertex color
     glUniform4fv(material->location.colorMaterial, 2, colorMaterial);
-    glUniform1f(material->location.twoSide, twoSide);
 
     material->cache.numLights = numLights;
     memcpy(material->cache.lights, staged, numLights * sizeof(staged[0]));
     memcpy(material->cache.lightModelAmbient, lightModelAmbient, sizeof(lightModelAmbient));
+    material->cache.lightModelTwoSide = lightModelTwoSide;
+    material->cache.lightModelLocalViewer = lightModelLocalViewer;
     memcpy(material->cache.colorMaterial, colorMaterial, sizeof(colorMaterial));
-    material->cache.twoSide = twoSide;
+    // 结构体由 calloc 零初始化，valid 用来保证首次一定下发（也供矩阵组复用同一标志）。
+    material->cache.valid = true;
 }
 
 static void setMaterialUniforms(GLRenderer* renderer, ShaderMaterial* material) {
     if (!renderer->materials) return;
     GLMaterial* materials = renderer->materials;
 
-    /* 按实际上传的分量数打包：ambient3 + diffuse3 + specular4 + emission3 + alpha1 = 14。
-       alpha 是材质 diffuse 的 A 分量，光照启用时它就是受光颜色的 alpha。 */
-    float staged[2][14];
     for (int i = 0; i < 2; i++) {
-        memcpy(staged[i] + 0, materials[i].ambient, 3 * sizeof(float));
-        memcpy(staged[i] + 3, materials[i].diffuse, 3 * sizeof(float));
-        memcpy(staged[i] + 6, materials[i].specular, 4 * sizeof(float));
-        memcpy(staged[i] + 10, materials[i].emission, 3 * sizeof(float));
-        staged[i][13] = materials[i].alpha;
+        glUniform3fv(material->location.materials[i][0], 1, (const GLfloat*)materials[i].ambient);
+        glUniform3fv(material->location.materials[i][1], 1, (const GLfloat*)materials[i].diffuse);
+        glUniform4fv(material->location.materials[i][2], 1, (const GLfloat*)materials[i].specular);
+        glUniform3fv(material->location.materials[i][3], 1, (const GLfloat*)materials[i].emission);
+        glUniform1f(material->location.materials[i][4], materials[i].alpha);
     }
-
-    if (material->cache.valid && memcmp(material->cache.materials, staged, sizeof(staged)) == 0) return;
-
-    for (int i = 0; i < 2; i++) {
-        glUniform3fv(material->location.materials[i][0], 1, staged[i] + 0);
-        glUniform3fv(material->location.materials[i][1], 1, staged[i] + 3);
-        glUniform4fv(material->location.materials[i][2], 1, staged[i] + 6);
-        glUniform3fv(material->location.materials[i][3], 1, staged[i] + 10);
-        glUniform1f(material->location.materials[i][4], staged[i][13]);
-    }
-
-    memcpy(material->cache.materials, staged, sizeof(staged));
 }
 
 static void setARBProgramUniforms(ShaderMaterial* material, ARBProgram* program) {
@@ -719,132 +721,81 @@ void ShaderMaterial_updatePointUniforms(ShaderMaterial* material, GLRenderer* re
 }
 
 void ShaderMaterial_updateUniforms(ShaderMaterial* material, GLRenderer* renderer, MaterialOptions* options) {
-    /* 每组 uniform 都先把值打包进栈上暂存数组，再与 cache 中"上次真正下发给本 program 的
-       值"做 memcmp，相同则整组跳过。本函数每个 immediate batch 都会被调用，而绝大多数
-       batch 之间这些值根本没变。 */
     if (options->transformVertex) {
-        const float* modelView = GLRenderer_getMatrixFromStack(renderer, MODEL_VIEW_MATRIX_INDEX);
-        if (!material->cache.valid || memcmp(material->cache.modelViewMatrix, modelView, sizeof(material->cache.modelViewMatrix)) != 0) {
-            glUniformMatrix4fv(material->location.modelViewMatrix, 1, GL_FALSE, modelView);
-            memcpy(material->cache.modelViewMatrix, modelView, sizeof(material->cache.modelViewMatrix));
-        }
+        float* modelViewMatrix = GLRenderer_getMatrixFromStack(renderer, MODEL_VIEW_MATRIX_INDEX);
+        float* projectionMatrix = GLRenderer_getMatrixFromStack(renderer, PROJECTION_MATRIX_INDEX);
 
-        const float* projection = GLRenderer_getMatrixFromStack(renderer, PROJECTION_MATRIX_INDEX);
-        if (!material->cache.valid || memcmp(material->cache.projectionMatrix, projection, sizeof(material->cache.projectionMatrix)) != 0) {
-            glUniformMatrix4fv(material->location.projectionMatrix, 1, GL_FALSE, projection);
-            memcpy(material->cache.projectionMatrix, projection, sizeof(material->cache.projectionMatrix));
+        // 三个矩阵同源（MVP 由另外两者相乘得到），一起比较、一起下发。
+        bool matricesChanged = !material->cache.valid ||
+            memcmp(material->cache.modelViewMatrix, modelViewMatrix, sizeof(material->cache.modelViewMatrix)) != 0 ||
+            memcmp(material->cache.projectionMatrix, projectionMatrix, sizeof(material->cache.projectionMatrix)) != 0;
+
+        if (matricesChanged) {
+            if (material->location.modelViewMatrix != -1) {
+                glUniformMatrix4fv(material->location.modelViewMatrix, 1, GL_FALSE, modelViewMatrix);
+            }
+
+            if (material->location.projectionMatrix != -1) {
+                glUniformMatrix4fv(material->location.projectionMatrix, 1, GL_FALSE, projectionMatrix);
+            }
+
+            if (material->location.modelViewProjectionMatrix != -1) {
+                float matrix[16];
+                mat4_multiply(matrix, projectionMatrix, modelViewMatrix);
+                glUniformMatrix4fv(material->location.modelViewProjectionMatrix, 1, GL_FALSE, matrix);
+            }
+
+            memcpy(material->cache.modelViewMatrix, modelViewMatrix, sizeof(material->cache.modelViewMatrix));
+            memcpy(material->cache.projectionMatrix, projectionMatrix, sizeof(material->cache.projectionMatrix));
         }
     }
 
     if (options->numTextures >= 1) {
         if (!options->vertexProgram) {
-            const float* textureMatrix = GLRenderer_getMatrixFromStack(renderer, TEXTURE_MATRIX_INDEX);
-            if (!material->cache.valid || memcmp(material->cache.textureMatrix, textureMatrix, sizeof(material->cache.textureMatrix)) != 0) {
-                glUniformMatrix4fv(material->location.textureMatrix, 1, GL_FALSE, textureMatrix);
-                memcpy(material->cache.textureMatrix, textureMatrix, sizeof(material->cache.textureMatrix));
-            }
-        }
-
-        /* sampler uniform 的值恒等于纹理单元号，是 program 生命周期内的常量，只需设一次。
-           本函数总是在 glUseProgram(material->program) 之后被调用，故此处 program 必定
-           已 current，设置会落到正确的 program 上。 */
-        if (!material->cache.samplersSet) {
-            for (int i = 0; i < MAX_TEXTURES; i++) {
-                if (material->location.texture[i] != -1) glUniform1i(material->location.texture[i], i);
-            }
-            material->cache.samplersSet = true;
+            glUniformMatrix4fv(material->location.textureMatrix, 1, GL_FALSE, GLRenderer_getMatrixFromStack(renderer, TEXTURE_MATRIX_INDEX));
         }
 
         for (int i = 0; i < MAX_TEXTURES; i++) {
-            if (material->location.texture[i] == -1) continue;
+            if (material->location.texture[i] != -1) {
+                glUniform1i(material->location.texture[i], i);
 
-            /* texEnv 的最终取值同时受三方影响：enabledTextures[i]、texEnv[i].mode，以及
-               当前绑定纹理是否为 GL_ALPHA（后者会整体切换到一套硬编码的 combine/source/
-               operand）。必须把三者的合成结果一起打包比较，只比较 texEnv 状态本身会在
-               "换绑了一张 GL_ALPHA 纹理"时漏掉更新。 */
-            GLTexture* texture = renderer->clientState.texture[i][indexOfGLTarget(GL_TEXTURE_2D)];
-            bool isAlphaTexture = texture && texture->originFormat == GL_ALPHA;
-            bool textureEnabled = renderer->state.enabledTextures[i] != 0;
+                GLTexture* texture = renderer->clientState.texture[i][indexOfGLTarget(GL_TEXTURE_2D)];
+                if (texture && texture->originFormat == GL_ALPHA) {
+                    glUniform1i(material->location.texEnv[i][0], renderer->state.enabledTextures[i] ? GL_COMBINE : 0);
+                    glUniform2i(material->location.texEnv[i][2], GL_REPLACE, renderer->state.texEnv[i].mode);
+                    glUniform4i(material->location.texEnv[i][4], GL_PREVIOUS, GL_PREVIOUS, GL_TEXTURE, GL_PREVIOUS);
+                    glUniform4i(material->location.texEnv[i][5], GL_SRC_COLOR, GL_SRC_COLOR, GL_SRC_ALPHA, GL_SRC_ALPHA);
+                }
+                else {
+                    glUniform1i(material->location.texEnv[i][0], renderer->state.enabledTextures[i] ? renderer->state.texEnv[i].mode : 0);
+                    glUniform2iv(material->location.texEnv[i][2], 1, renderer->state.texEnv[i].combineRGBA);
+                    glUniform4iv(material->location.texEnv[i][4], 1, renderer->state.texEnv[i].sourceRGBA);
+                    glUniform4iv(material->location.texEnv[i][5], 1, renderer->state.texEnv[i].operandRGBA);
+                }
 
-            int stagedInts[11];
-            if (isAlphaTexture) {
-                stagedInts[0] = textureEnabled ? GL_COMBINE : 0;
-                stagedInts[1] = GL_REPLACE;
-                stagedInts[2] = renderer->state.texEnv[i].mode;
-                stagedInts[3] = GL_PREVIOUS;
-                stagedInts[4] = GL_PREVIOUS;
-                stagedInts[5] = GL_TEXTURE;
-                stagedInts[6] = GL_PREVIOUS;
-                stagedInts[7] = GL_SRC_COLOR;
-                stagedInts[8] = GL_SRC_COLOR;
-                stagedInts[9] = GL_SRC_ALPHA;
-                stagedInts[10] = GL_SRC_ALPHA;
-            }
-            else {
-                stagedInts[0] = textureEnabled ? renderer->state.texEnv[i].mode : 0;
-                memcpy(stagedInts + 1, renderer->state.texEnv[i].combineRGBA, 2 * sizeof(int));
-                memcpy(stagedInts + 3, renderer->state.texEnv[i].sourceRGBA, 4 * sizeof(int));
-                memcpy(stagedInts + 7, renderer->state.texEnv[i].operandRGBA, 4 * sizeof(int));
-            }
-
-            if (!material->cache.valid || memcmp(material->cache.texEnvInts[i], stagedInts, sizeof(stagedInts)) != 0) {
-                glUniform1i(material->location.texEnv[i][0], stagedInts[0]);
-                glUniform2iv(material->location.texEnv[i][2], 1, stagedInts + 1);
-                glUniform4iv(material->location.texEnv[i][4], 1, stagedInts + 3);
-                glUniform4iv(material->location.texEnv[i][5], 1, stagedInts + 7);
-                memcpy(material->cache.texEnvInts[i], stagedInts, sizeof(stagedInts));
-            }
-
-            float stagedFloats[7];
-            memcpy(stagedFloats + 0, renderer->state.texEnv[i].color, 4 * sizeof(float));
-            memcpy(stagedFloats + 4, renderer->state.texEnv[i].rgbaScale, 2 * sizeof(float));
-            stagedFloats[6] = renderer->state.texEnv[i].lodBias;
-
-            if (!material->cache.valid || memcmp(material->cache.texEnvFloats[i], stagedFloats, sizeof(stagedFloats)) != 0) {
-                glUniform4fv(material->location.texEnv[i][1], 1, stagedFloats + 0);
-                glUniform2fv(material->location.texEnv[i][3], 1, stagedFloats + 4);
-                glUniform1f(material->location.texEnv[i][6], stagedFloats[6]);
-                memcpy(material->cache.texEnvFloats[i], stagedFloats, sizeof(stagedFloats));
+                glUniform4fv(material->location.texEnv[i][1], 1, renderer->state.texEnv[i].color);
+                glUniform2fv(material->location.texEnv[i][3], 1, renderer->state.texEnv[i].rgbaScale);
+                glUniform1f(material->location.texEnv[i][6], renderer->state.texEnv[i].lodBias);
             }
         }
     }
 
     if (options->alphaTest) {
-        float staged[2];
-        staged[0] = (float)(renderer->state.alphaTest.enabled ? renderer->state.alphaTest.func : GL_ALWAYS);
-        staged[1] = renderer->state.alphaTest.ref;
-        if (!material->cache.valid || memcmp(material->cache.alphaTest, staged, sizeof(staged)) != 0) {
-            glUniform2fv(material->location.alphaTest, 1, staged);
-            memcpy(material->cache.alphaTest, staged, sizeof(staged));
-        }
+        glUniform2f(material->location.alphaTest, renderer->state.alphaTest.enabled ? renderer->state.alphaTest.func : GL_ALWAYS, renderer->state.alphaTest.ref);
     }
 
     if (options->fog) {
-        if (!material->cache.valid || memcmp(material->cache.fogColor, renderer->state.fog.color, sizeof(material->cache.fogColor)) != 0) {
-            glUniform4fv(material->location.fog[0], 1, renderer->state.fog.color);
-            memcpy(material->cache.fogColor, renderer->state.fog.color, sizeof(material->cache.fogColor));
-        }
-
-        float staged[4];
-        staged[0] = renderer->state.fog.density;
-        staged[1] = renderer->state.fog.start;
-        staged[2] = renderer->state.fog.end;
-        staged[3] = (float)renderer->state.fog.mode;
-        if (!material->cache.valid || memcmp(material->cache.fogParams, staged, sizeof(staged)) != 0) {
-            glUniform1f(material->location.fog[1], staged[0]);
-            glUniform1f(material->location.fog[2], staged[1]);
-            glUniform1f(material->location.fog[3], staged[2]);
-            glUniform1f(material->location.fog[4], staged[3]);
-            memcpy(material->cache.fogParams, staged, sizeof(staged));
-        }
+        glUniform4fv(material->location.fog[0], 1, renderer->state.fog.color);
+        glUniform1f(material->location.fog[1], renderer->state.fog.density);
+        glUniform1f(material->location.fog[2], renderer->state.fog.start);
+        glUniform1f(material->location.fog[3], renderer->state.fog.end);
+        glUniform1f(material->location.fog[4], renderer->state.fog.mode);
     }
 
     if (options->lighting) {
         setLightUniforms(renderer, material);
         setMaterialUniforms(renderer, material);
     }
-
-    material->cache.valid = true;
 
     if (options->vertexProgram) setARBProgramUniforms(material, options->vertexProgram);
     if (options->fragmentProgram) setARBProgramUniforms(material, options->fragmentProgram);

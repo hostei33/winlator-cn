@@ -64,12 +64,6 @@ static void createDisplayBufAttachment(GLContext* context) {
     short height = currentRenderer->displaySize[1];
 
     if (context->displayBufAttachment.texture == 0) {
-        // 必须用驱动 glGenTextures 分配（与下方 renderbuffer 的 glGenRenderbuffers
-        // 同一分配器）：客户端纹理句柄走 gladio 计数器、真实纹理名由 createNamedTexture
-        // 内部另行 glGenTextures，两套都是虚拟映射；若把 GLTexture_create 的计数器
-        // 句柄直接当真实纹理名 glBindTexture，会隐式创建小号真实对象，与 Java 合成器
-        // （同一驱动分配器）的壁纸/UI 纹理撞成同一对象——displayBuffer 内容会直接
-        // 写进壁纸纹理（壁纸黑且不可恢复）。
         glGenTextures(1, &context->displayBufAttachment.texture);
         glBindTexture(GL_TEXTURE_2D, context->displayBufAttachment.texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -179,18 +173,18 @@ static void swapDisplayBuffers(GLContext* context, int drawableId) {
     // glCopyTexImage2D 从"当前 GL_READ_FRAMEBUFFER"读取像素。客户端(wined3d 等)在
     // present 时往往把 GL_READ_FRAMEBUFFER 留在自己的离屏 back buffer FBO 上，
     // 那份内容是 top-down 的且尺寸不一定等于窗口，会造成全屏画面上下颠倒、窗口化黑屏。
-    // 因此这里强制把读源切到默认缓冲（0→displayBuffer），拷贝完成后再恢复客户端
-    // 原来的读绑定。
-    if (readFramebuffer != 0) GLFramebuffer_bind(GL_READ_FRAMEBUFFER, 0);
+    // 因此这里强制把读源切到默认缓冲（槽 0，bind 时映射到 displayBuffer），
+    // 拷贝完成后再恢复客户端原来的读绑定。
+    bool readSourceOverridden = readFramebuffer != 0;
+    if (readSourceOverridden) GLFramebuffer_bind(GL_READ_FRAMEBUFFER, 0);
 
     JMethods* jmethods = &context->jmethods;
     bool result = (*jmethods->env)->CallBooleanMethod(jmethods->env, jmethods->obj, jmethods->updateWindowContent, drawableId, currentRenderer->displaySize[0], currentRenderer->displaySize[1], JNI_TRUE);
     if (result) {
-        // Java 端 present 拷贝（allocateTexture/copyFromReadBuffer）会把活动纹理单元
-        // 切到 0 并在结尾清空其 GL_TEXTURE_2D 绑定。客户端（wined3d）缓存了活动单元，
-        // 单元号不变时不会重发 glActiveTexture，因此必须按客户端状态先还原单元 0 的
-        // 绑定、再把实际活动单元切回缓存值，否则服务端真实活动单元与客户端记录永久
-        // 错位，多纹理游戏的贴图会绑丢。
+        // Java 端 present 拷贝会把活动纹理单元切到 0 并在结尾清空其 GL_TEXTURE_2D 绑定。
+        // 客户端（wined3d）缓存了活动单元，单元号不变时不会重发 glActiveTexture，
+        // 因此必须按客户端状态先还原单元 0 的绑定、再把实际活动单元切回缓存值，
+        // 否则服务端真实活动单元与客户端记录永久错位，多纹理游戏的贴图会绑丢。
         GLTexture* unit0Texture = currentRenderer->clientState.texture[0][indexOfGLTarget(GL_TEXTURE_2D)];
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, unit0Texture ? unit0Texture->id : 0);
@@ -198,38 +192,25 @@ static void swapDisplayBuffers(GLContext* context, int drawableId) {
 
         GLTexture* texture = GLTexture_getBound(GL_TEXTURE_2D);
         glBindTexture(GL_TEXTURE_2D, texture ? texture->id : 0);
+        if (readSourceOverridden) GLFramebuffer_bind(GL_READ_FRAMEBUFFER, readFramebuffer);
     }
     else {
         destroyDisplayBuffer();
         destroyDisplayBufAttachment(context);
         setCurrentRenderWindow(context, drawableId);
     }
-
-    // 出口自愈：任何内部路径（含 FAILED 重建）若把 READ 槽改成了非入口值，
-    // 一律恢复为客户端入口时的绑定，保证与客户端(wined3d)的状态缓存一致。
-    if (currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)] != readFramebuffer)
-        GLFramebuffer_bind(GL_READ_FRAMEBUFFER, readFramebuffer);
 }
 
-// ddraw 等客户端在窗口模式下会把 primary(front buffer) 当作绘制目标（wined3d 用
-// glBlitFramebuffer 拷到 FBO 0 再 glFlush），并且从不调用 glXSwapBuffers。
-// 真实 X11 语义下 front buffer 是即画即显的，这里在 flush/blit 边界补上这一步：
-// 若当前 draw framebuffer 正是默认帧缓冲（槽记 0，真实层即 displayBuffer），
-// 就把内容推送给窗口合成器。
-void gd_presentIfFrontBufferBound(GLContext* context) {
+void presentIfFrontBufferBound(GLContext* context) {
     if (!currentRenderer || currentRenderer->displayBuffer == 0 || context->currentWindowId == 0) return;
 
+    // 槽里记录的是客户端可见 id：0 即默认帧缓冲（真实层已绑 displayBuffer）。
     GLuint drawFramebuffer = currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_DRAW_FRAMEBUFFER)];
     if (drawFramebuffer != 0) return;
 
-    // 节流时间戳挂在 GLContext 上而非函数级 static：static 跨线程共享，多 GL 线程
-    // （wined3d CS 线程 + GDI/ddraw 线程）会互抢 6ms 窗口丢帧，且非原子读写是数据竞争。
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t nowNs = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    if (context->lastPresentNs != 0 && nowNs - context->lastPresentNs < 6000000ull) return;
-    context->lastPresentNs = nowNs;
-
+    uint64_t now = nanoTime();
+    if (context->lastPresentNs != 0 && now - context->lastPresentNs < 6000000ull) return;
+    context->lastPresentNs = now;
     swapDisplayBuffers(context, context->currentWindowId);
 }
 
@@ -328,12 +309,10 @@ GLContext* createGLContext(JNIEnv* env, jobject obj, int clientFd) {
     shmFds[0] = ashmemCreateRegion("gl-server-ring", RingBuffer_getSHMemSize(SERVER_RING_BUFFER_SIZE));
     shmFds[1] = ashmemCreateRegion("gl-client-ring", RingBuffer_getSHMemSize(CLIENT_RING_BUFFER_SIZE));
 
-    // gladio 的 guest 端 libGL 仍是不带信号量的旧共享头布局，必须用旧布局映射，
-    // 否则命令流整体错位 8 字节（所有 OpenGL 程序黑屏 / 立即闪退）。
-    context->serverRing = RingBuffer_createLegacyLayout(shmFds[0], SERVER_RING_BUFFER_SIZE);
+    context->serverRing = RingBuffer_create(shmFds[0], SERVER_RING_BUFFER_SIZE);
     if (!context->serverRing) goto error;
 
-    context->clientRing = RingBuffer_createLegacyLayout(shmFds[1], CLIENT_RING_BUFFER_SIZE);
+    context->clientRing = RingBuffer_create(shmFds[1], CLIENT_RING_BUFFER_SIZE);
     if (!context->clientRing) goto error;
 
     int result = send_fds(clientFd, shmFds, 2, NULL, 0);
@@ -444,7 +423,7 @@ static void internalReadVertexArrayElement(GLContext* context, int arrayIdx, int
     for (int i = 0; i < vertexAttrib->size; i++) dstValues[i] = arrayIdx == COLOR_ARRAY_INDEX ? (float)values[i] / divVal : (float)values[i]
 
     GLClientState* clientState = &currentRenderer->clientState;
-    if (!clientState->vao->attribs[arrayIdx].state) {
+    if (!clientState->vao->attribs[arrayIdx].enabled) {
         if (constValue && dstBuffer->position > 0) {
             if (arrayIdx == NORMAL_ARRAY_INDEX) {
                 ArrayBuffer_putBytes(dstBuffer, constValue, 3 * sizeof(float));
@@ -464,10 +443,11 @@ static void internalReadVertexArrayElement(GLContext* context, int arrayIdx, int
     dstBuffer->position++;
 
     void* srcValues;
+    short stride = vertexAttrib->stride > 0 ? vertexAttrib->stride : (vertexAttrib->size * sizeofGLType(vertexAttrib->type));
     if (vertexAttrib->pointer) {
-        srcValues = vertexAttrib->pointer + (elementIdx - clientState->indexStart) * vertexAttrib->stride;
+        srcValues = vertexAttrib->pointer + (elementIdx - clientState->indexStart) * stride;
     }
-    else srcValues = ArrayBuffer_getBytes(&context->inputBuffer, vertexAttrib->stride);
+    else srcValues = ArrayBuffer_getBytes(&context->inputBuffer, stride);
 
     switch (vertexAttrib->type) {
         case GL_FLOAT: {
@@ -533,9 +513,11 @@ void readCommandBuffer(GLContext* context) {
     clientState->indexStart = indexStart;
     if (indexCount > 0) {
         for (int i = 0; i < clientState->vao->maxEnabledAttribs; i++) {
-            if (clientState->vao->attribs[i].state) {
-                clientState->vao->attribs[i].pointer = context->inputBuffer.buffer + context->inputBuffer.position;
-                context->inputBuffer.position += indexCount * clientState->vao->attribs[i].stride;
+            GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
+            if (vertexAttrib->enabled) {
+                short stride = vertexAttrib->stride > 0 ? vertexAttrib->stride : (vertexAttrib->size * sizeofGLType(vertexAttrib->type));
+                vertexAttrib->pointer = context->inputBuffer.buffer + context->inputBuffer.position;
+                context->inputBuffer.position += indexCount * stride;
             }
         }
     }
@@ -545,8 +527,6 @@ void readCommandBuffer(GLContext* context) {
     RingBuffer_read(context->serverRing, context->inputBuffer.buffer + context->inputBuffer.position, bufferSize);
     context->inputBuffer.size += bufferSize;
 
-    // 16-bit indices: at most one vertex per 6 bytes of commands (glArrayElement)
-    GLRenderer_reserveBatchVertices(currentRenderer, bufferSize / 6);
     GLRenderer_beginImmediate(currentRenderer, mode);
     while (ArrayBuffer_available(&context->inputBuffer) > 0) {
         short requestCode = ArrayBuffer_getShort(&context->inputBuffer);
@@ -557,7 +537,7 @@ void readCommandBuffer(GLContext* context) {
     GLRenderer_endImmediate(currentRenderer);
 
     for (int i = 0; i < clientState->vao->maxEnabledAttribs; i++) {
-        if (clientState->vao->attribs[i].state) clientState->vao->attribs[i].pointer = NULL;
+        if (clientState->vao->attribs[i].enabled) clientState->vao->attribs[i].pointer = NULL;
     }
     clientState->indexStart = 0;
 }
@@ -567,10 +547,9 @@ void readVertexArrayElement(GLContext* context, int arrayIdx, int elementIdx) {
         case POSITION_ARRAY_INDEX:
             internalReadVertexArrayElement(context, arrayIdx, elementIdx, &currentRenderer->geometry.vertices, NULL);
             break;
-        case COLOR_ARRAY_INDEX: {
+        case COLOR_ARRAY_INDEX:
             internalReadVertexArrayElement(context, arrayIdx, elementIdx, &currentRenderer->geometry.colors, currentRenderer->state.color);
             break;
-        }
         case NORMAL_ARRAY_INDEX:
             internalReadVertexArrayElement(context, arrayIdx, elementIdx, &currentRenderer->geometry.normals, currentRenderer->state.normal);
             break;
@@ -583,7 +562,7 @@ void readVertexArrayElement(GLContext* context, int arrayIdx, int elementIdx) {
     }
 }
 
-bool readUnboundVertexArrays(GLContext* context, GLenum drawMode, int drawCount, void** outIndices, GLenum indexType) {
+void prepareVertexAttribsForDraw(GLContext* context, GLsizei drawCount, void** outIndices, GLenum indexType, GLint basevertex) {
     if (indexType != GL_NONE) {
         if (GLBuffer_getBound(GL_ELEMENT_ARRAY_BUFFER)) {
             *outIndices = (void*)(uint64_t)ArrayBuffer_getInt(&context->inputBuffer);
@@ -591,76 +570,61 @@ bool readUnboundVertexArrays(GLContext* context, GLenum drawMode, int drawCount,
         else *outIndices = ArrayBuffer_getBytes(&context->inputBuffer, drawCount * sizeofGLType(indexType));
     }
 
-    if (ArrayBuffer_available(&context->inputBuffer) == 0) return false;
-    bool meshCreated = false;
-
     GLClientState* clientState = &currentRenderer->clientState;
+    if (!clientState->needsPrepareVertexAttribsForDraw) return;
 
-    // fixed-function client arrays go into the batch, which has to stay aligned (see GLRenderer_prepareBatchArrays)
-    bool anyLegacy = false;
+    GLuint range[2] = {0};
     for (int i = 0; i < clientState->vao->maxEnabledAttribs; i++) {
-        if (clientState->vao->attribs[i].state == VERTEX_ATTRIB_LEGACY_ENABLED && !GLClientState_isLegacyEnabledWithProgram(clientState, i)) anyLegacy = true;
-    }
-    if (anyLegacy) {
-        // without a vertex array nothing is drawn, and the other arrays must not shift the batch
-        if (clientState->vao->attribs[POSITION_ARRAY_INDEX].state != VERTEX_ATTRIB_LEGACY_ENABLED) return true;
-        GLRenderer_reserveBatchVertices(currentRenderer, drawCount);
-        GLRenderer_prepareBatchArrays(currentRenderer, drawCount);
-    }
+        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
+        if (!vertexAttrib->enabled) continue;
 
-    for (int i = 0, j; i < clientState->vao->maxEnabledAttribs; i++) {
-        bool legacyEnabledWithProgram = GLClientState_isLegacyEnabledWithProgram(clientState, i);
-        if (clientState->vao->attribs[i].state == VERTEX_ATTRIB_ENABLED || legacyEnabledWithProgram) {
-            GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
-            int size = MIN(4, vertexAttrib->size);
-
+        void* pointer = vertexAttrib->pointer;
+        if (!vertexAttrib->boundBuffer) {
             int byteCount = ArrayBuffer_getInt(&context->inputBuffer);
-            void* pointer = ArrayBuffer_getBytes(&context->inputBuffer, byteCount);
+            pointer = ArrayBuffer_getBytes(&context->inputBuffer, byteCount);
 
-            GLBuffer* oldArrayBuffer = NULL;
+            // 客户端数组路径的 GL_BGRA 顶点色：上游的 GLColorSwap 只处理 VBO（boundBuffer 非 0），
+            // 这条路径会把 D3D 的 BGRA 字节直接当 RGBA 用，红蓝互换（黄↔蓝）。客户端数据是本次
+            // 请求的一次性副本，原地交换即可，不必再建独立 buffer（各属性数据块彼此独立，
+            // 共用单个 buffer 会被后一个属性的上传覆盖）。
             if (vertexAttrib->size == GL_BGRA) {
-                uint64_t offset = (uint64_t)vertexAttrib->pointer;
-                swapPixelsRedBlue(pointer + offset, vertexAttrib->stride, byteCount - offset);
-                oldArrayBuffer = clientState->vao->buffer[indexOfGLTarget(GL_ARRAY_BUFFER)];
-                if (clientState->vao->bgraBuffer[i] == 0) glGenBuffers(1, &clientState->vao->bgraBuffer[i]);
-                glBindBuffer(GL_ARRAY_BUFFER, clientState->vao->bgraBuffer[i]);
-                glBufferData(GL_ARRAY_BUFFER, byteCount, pointer, GL_DYNAMIC_DRAW);
-                pointer = vertexAttrib->pointer;
-            }
-
-            int location = i;
-            // wined3d 生成的 shader 自带 layout(location = N)（N 即 vs_inN 的下标），此时 location 必须用 i；
-            // 只有 legacy 顶点数组或纯 ARB program 路径（无 wined3d program）才需要查 gd_* 属性映射。
-            // 原实现只要 arbProgram[0] 非空就覆盖 location，而 program->location.attributes[] 仅对 gd_* 内建
-            // 属性填充（wined3d shader 不含 gd_*，该数组保持 calloc 的 0），会把属性绑定到错误 location。
-            bool needsArbMapping = clientState->arbProgram[0] && !clientState->program;
-            if (legacyEnabledWithProgram || needsArbMapping) {
-                if (clientState->program) {
-                    location = clientState->program->location.attributes[i];
-                }
-                else location = clientState->arbProgram[0]->material->location.attributes[i];
-                GLRenderer_enableVertexAttribute(currentRenderer, location);
-            }
-
-            glVertexAttribPointer(location, size, vertexAttrib->type, vertexAttrib->normalized, vertexAttrib->stride, pointer);
-            if (oldArrayBuffer) glBindBuffer(GL_ARRAY_BUFFER, oldArrayBuffer->id);
-        }
-        else if (clientState->vao->attribs[i].state == VERTEX_ATTRIB_LEGACY_ENABLED) {
-            if (!meshCreated) {
-                GLRenderer_beginImmediate(currentRenderer, drawMode);
-                meshCreated = true;
-            }
-
-            for (j = 0; j < drawCount; j++) {
-                readVertexArrayElement(context, i, -1);
-                if (i == POSITION_ARRAY_INDEX) {
-                    GLRenderer_addArrayElement(currentRenderer, currentRenderer->geometry.vertices.position-1);
-                }
+                int offset = (int)(uint64_t)vertexAttrib->pointer;
+                if (byteCount > offset)
+                    swapPixelsRedBlue((char*)pointer + offset, vertexAttrib->stride, byteCount - offset);
             }
         }
+
+        int location = i;
+        if (clientState->program) {
+            bool isLegacy = i < GENERIC_VERTEX_ARRAY_INDEX;
+            location = isLegacy ? clientState->program->location.attributes[i] : i-GENERIC_VERTEX_ARRAY_INDEX;
+        }
+        else if (currentRenderer->activeMaterial) {
+            location = currentRenderer->activeMaterial->location.attributes[i];
+        }
+        if (location == -1) continue;
+
+        GLBuffer* oldArrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER);
+        int size = MIN(4, vertexAttrib->size);
+
+        if (vertexAttrib->size == GL_BGRA && vertexAttrib->boundBuffer) {
+            int drawStart = basevertex;
+            if (!currentRenderer->colorSwap) currentRenderer->colorSwap = GLColorSwap_create();
+            if (indexType != GL_NONE) {
+                GLBuffer* elementArrayBuffer = GLBuffer_getBound(GL_ELEMENT_ARRAY_BUFFER);
+                const void* indices = elementArrayBuffer ? elementArrayBuffer->mappedData + (uint64_t)*outIndices : *outIndices;
+                if (range[1] == 0) getDrawIndicesRange(indices, drawCount, indexType, basevertex, range);
+                drawStart = range[0];
+                drawCount = (range[1] - range[0]) + 1;
+            }
+            GLColorSwap_run(currentRenderer->colorSwap, vertexAttrib->boundBuffer, vertexAttrib->stride, (uint64_t)pointer, drawStart, drawCount);
+        }
+        else glBindBuffer(GL_ARRAY_BUFFER, vertexAttrib->boundBuffer);
+
+        GLRenderer_enableVertexAttribute(currentRenderer, location);
+        glVertexAttribPointer(location, size, vertexAttrib->type, vertexAttrib->normalized, vertexAttrib->stride, pointer);
+        glBindBuffer(GL_ARRAY_BUFFER, oldArrayBuffer ? oldArrayBuffer->id : 0);
     }
-    if (meshCreated) GLRenderer_endImmediate(currentRenderer);
-    return meshCreated;
 }
 
 const char* getGLExtensions(int* outNumExtensions) {
