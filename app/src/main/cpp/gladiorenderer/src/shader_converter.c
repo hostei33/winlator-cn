@@ -1979,13 +1979,13 @@ void ShaderConverter_updateBoundProgram() {
             }
 
             if (program->location.modelViewProjectionMatrix != -1) {
-                // MVP = P × MV（列向量 clip = P·(MV·v)，OpenGL 规范定义
-                // gl_ModelViewProjectionMatrix 即投影×模型视图）。全库约定是列主序、
+                // MVP = P × MV（列向量约定：clip = P·(MV·v)，GL 规范里
+                // gl_ModelViewProjectionMatrix 就是投影 × 模型视图）。全库约定是列主序、
                 // 变换右乘（glOrtho/glTranslate 等新变换乘在右边），mat4_multiply(r,a,b)
                 // 即 r = a×b——由 mat4_translate 的平移列公式（result[12] = m00·x +
-                // m04·y + m08·z + m12）可反证，这正是 M×T 的平移。原实现按 MV×P 计算：
-                // 瓦片平移（像素量级）乘反后不被投影归一，NDC 巨大 → 图元全被裁剪、
-                // 绘制零片元（clear 不经光栅化照常工作，把问题掩盖成"状态正常却黑屏"）。
+                // m04·y + m08·z + m12）可反证，这正是 M×T 的平移。
+                // 反过来写成 MV×P 会让瓦片平移（像素量级）不被投影归一，NDC 巨大、
+                // 图元全被裁剪：clear 不经光栅化照常工作，问题会伪装成"状态正常却黑屏"。
                 float matrix[16];
                 mat4_multiply(matrix, GLRenderer_getMatrixFromStack(currentRenderer, PROJECTION_MATRIX_INDEX), GLRenderer_getMatrixFromStack(currentRenderer, MODEL_VIEW_MATRIX_INDEX));
                 glUniformMatrix4fv(program->location.modelViewProjectionMatrix, 1, GL_FALSE, matrix);

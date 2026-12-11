@@ -248,6 +248,7 @@ void gd_handle_glBlitFramebuffer(GLContext* context) {
     GLbitfield mask = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum filter = ArrayBuffer_getInt(&context->inputBuffer);
 
+    GLRenderer_invalidatePixelReadCache(currentRenderer);
     glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
     presentIfFrontBufferBound(context);
 }
@@ -323,6 +324,7 @@ void gd_handle_glClampColor(GLContext* context) {
 void gd_handle_glClear(GLContext* context) {
     GLbitfield mask = ArrayBuffer_getInt(&context->inputBuffer);
 
+    GLRenderer_invalidatePixelReadCache(currentRenderer);
     glClear(mask);
 }
 
@@ -851,6 +853,7 @@ void gd_handle_glDrawPixels(GLContext* context) {
 
     void* pixels = NULL;
     RING_READ_BEGIN(context->serverRing, pixels, imageSize);
+    GLRenderer_invalidatePixelReadCache(currentRenderer);
     GLRenderer_drawPixels(currentRenderer, width, height, format, type, pixels);
     RING_READ_END(context->serverRing);
 }

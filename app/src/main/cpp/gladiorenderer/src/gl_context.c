@@ -265,6 +265,9 @@ static void* requestHandlerThread(void* param) {
             case REQUEST_CODE_SWAP_DISPLAY_BUFFERS: {
                 int drawableId = ArrayBuffer_getInt(&context->inputBuffer);
                 currentRenderer->frameCount++;
+                // 缓冲交换后读源内容已变，缓存必须失效（否则"swap 后不 draw 直接回读"
+                // 会命中上一帧的像素：frameCount 只递增 1，仍在 SKIP_FRAMES 宽限内）。
+                GLRenderer_invalidatePixelReadCache(currentRenderer);
                 swapDisplayBuffers(context, drawableId);
                 gl_send(context->clientRing, REQUEST_CODE_SWAP_DISPLAY_BUFFERS, NULL, 0);
                 break;

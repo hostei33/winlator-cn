@@ -53,6 +53,7 @@ extern pthread_mutex_t glx_context_mutex;
 #define GLX_CONTEXT_UNLOCK() pthread_mutex_unlock(&glx_context_mutex)
 
 #define DRAW_ELEMENTS_WRAP(func) \
+    GLRenderer_invalidatePixelReadCache(currentRenderer); \
     ShaderConverter_updateBoundProgram(); \
     void* indices = NULL; \
     prepareVertexAttribsForDraw(context, count, &indices, type, 0); \
@@ -61,6 +62,7 @@ extern pthread_mutex_t glx_context_mutex;
         GLRenderer_disableUnusedVertexAttributes(currentRenderer)
 
 #define DRAW_ELEMENTS_BASE_VERTEX_WRAP(func) \
+    GLRenderer_invalidatePixelReadCache(currentRenderer); \
     ShaderConverter_updateBoundProgram(); \
     void* indices = NULL; \
     prepareVertexAttribsForDraw(context, count, &indices, type, basevertex); \
@@ -69,6 +71,7 @@ extern pthread_mutex_t glx_context_mutex;
         GLRenderer_disableUnusedVertexAttributes(currentRenderer)
 
 #define DRAW_ARRAYS_WRAP(func) \
+    GLRenderer_invalidatePixelReadCache(currentRenderer); \
     ShaderConverter_updateBoundProgram(); \
     prepareVertexAttribsForDraw(context, count, NULL, GL_NONE, first); \
     func; \

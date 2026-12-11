@@ -614,8 +614,9 @@ static void setLightUniforms(GLRenderer* renderer, ShaderMaterial* material) {
         memcpy(dst + 18, light->spotDirection, 3 * sizeof(float));
     }
 
-    /* 上游新增的三组光照状态（场景环境光、COLOR_MATERIAL 逐面掩码、双面光照开关）
-       同样走值缓存：它们在一次 immediate batch 内几乎不变，逐 batch 下发是纯开销。 */
+    /* 上游新增的光照状态（gd_LightModel 的 ambient/twoSide/localViewer 与
+       COLOR_MATERIAL 逐面掩码）同样走值缓存：它们在一次 immediate batch 内几乎不变，
+       逐 batch 下发是纯开销。 */
     float lightModelAmbient[3];
     memcpy(lightModelAmbient, renderer->state.lightModel.ambient, sizeof(lightModelAmbient));
     int lightModelTwoSide = renderer->state.lightModel.twoSide ? 1 : 0;

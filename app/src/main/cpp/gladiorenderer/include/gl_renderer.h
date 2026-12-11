@@ -80,6 +80,10 @@ typedef struct PixelReadCache {
     int dataSize;
     void* data;
     GLuint frameIndex;
+    /* 显式失效标记：任何改变帧缓冲内容的操作（draw/clear/blit/drawPixels）都会清它。
+       只靠 frameIndex（swap 时递增）不够——PvZ 的 D3D 自检在同一次 swap 之间连续
+       "渲染→回读→渲染→回读"，第二次渲染不递增 frameCount，回读会命中第一次的像素。 */
+    bool valid;
 } PixelReadCache;
 
 typedef struct GLState {
@@ -205,6 +209,7 @@ extern void GLRenderer_disableVertexAttribute(GLRenderer* renderer, int location
 extern void GLRenderer_disableUnusedVertexAttributes(GLRenderer* renderer);
 extern void GLRenderer_resetFrameCount(GLRenderer* renderer);
 extern void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels);
+extern void GLRenderer_invalidatePixelReadCache(GLRenderer* renderer);
 
 extern thread_local GLRenderer* currentRenderer;
 

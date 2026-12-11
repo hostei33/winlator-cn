@@ -271,6 +271,7 @@ void GLRenderer_useARBProgram(GLRenderer* renderer) {
 
 void GLRenderer_drawImmediate(GLRenderer* renderer) {
     if (!renderer || ArrayDeque_isEmpty(&renderer->meshes)) return;
+    GLRenderer_invalidatePixelReadCache(renderer);
     GLClientState* clientState = &renderer->clientState;
 
     uint8_t numTextures = 0;
@@ -1248,8 +1249,12 @@ void GLRenderer_getTexParameter(GLRenderer* renderer, GLenum target, GLint level
             *params = isCompressedFormat(texture->originFormat);
             break;
         case GL_TEXTURE_COMPRESSED_IMAGE_SIZE:
+            // 这里的 size 必须与 glGetCompressedTexImage 实际返回的字节数一致：后者固定
+            // 回读并压缩 base level（见 GLRenderer_getCompressedTexImage 的说明），若这里
+            // 按 level 缩小尺寸，level>0 时客户端会按小尺寸分配缓冲，而服务端回传 base
+            // 大小的数据 → 客户端（guest 进程）写入越界。当前实现忽略 level，保持一致。
             if (isCompressedFormat(texture->originFormat)) {
-                *params = getCompressedImageSize(texture->originFormat, texture->width, texture->height, level);
+                *params = getCompressedImageSize(texture->originFormat, texture->width, texture->height, 0);
             }
             else *params = texture->width * texture->height * 4;
             break;
@@ -1316,11 +1321,22 @@ void* GLRenderer_getTexImage(GLRenderer* renderer, GLenum target, GLint level, G
 void* GLRenderer_getCompressedTexImage(GLRenderer* renderer, GLenum target, GLint level, int* compressedSize) {
     target = parseTexTarget(target);
     GLTexture* texture = GLTexture_getBound(target);
-    *compressedSize = texture ? getCompressedImageSize(texture->originFormat, texture->width, texture->height, level) : 0;
+    // 尺寸必须与下面实际压缩的数据一致：GLRenderer_getTexImage 目前固定读 base level
+    // （glFramebufferTexture2D 的 level 传 0、readPixels 用 texture->width/height），
+    // compressTexImage2D 也按 base 尺寸遍历。若这里按 level 缩小尺寸，level>0 时
+    // malloc 出来的缓冲装不下 base 尺寸的压缩结果 → 堆越界写。
+    *compressedSize = texture ? getCompressedImageSize(texture->originFormat, texture->width, texture->height, 0) : 0;
     if (*compressedSize == 0) return NULL;
 
     int imageSize;
     void* imageData = GLRenderer_getTexImage(renderer, target, level, GL_RGBA, GL_UNSIGNED_BYTE, &imageSize);
+    if (!imageData) {
+        // 纹理已创建但还没定义图像（width/height 为 0）：getCompressedImageSize 仍会给出
+        // 一个块大小的正数，但 getTexImage 的 imageSize 为 0 并返回 NULL。此时直接压缩会
+        // 解引用空指针，改为按"无数据"返回，handler 发送 size=0 给客户端。
+        *compressedSize = 0;
+        return NULL;
+    }
 
     void* compressedData = malloc(*compressedSize);
     compressTexImage2D(texture->originFormat, texture->width, texture->height, imageData, compressedData);
@@ -1375,6 +1391,17 @@ static void freePixelReadCache(GLRenderer* renderer) {
     }
 }
 
+void GLRenderer_invalidatePixelReadCache(GLRenderer* renderer) {
+    // 任何改变帧缓冲内容的操作（draw/clear/blit/drawPixels/swap）都必须让像素读取缓存失效。
+    // 缓存只按 frameCount（swap 时递增）判新旧，而 PvZ 的 D3D 自检是"连续渲染多次、无 swap、
+    // 每次渲染后回读"：测试 1 回读填充缓存后，测试 2 的渲染不会递增 frameCount，导致其回读
+    // 命中缓存拿到测试 1 的像素，自检判 0x808080 期望不符 → 3D 加速被游戏禁用。
+    //
+    // 这里只标记失效、保留已分配的缓冲：draw 是高频操作，避免每次都 free、回读时再 malloc
+    // （缓存上限 256x256x4 = 256KB）；回读尺寸变化时 readPixels 会自行重新分配。
+    if (renderer->pixelReadCache) renderer->pixelReadCache->valid = false;
+}
+
 void GLRenderer_resetFrameCount(GLRenderer* renderer) {
     freePixelReadCache(renderer);
     renderer->frameCount = 0;
@@ -1385,7 +1412,7 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
     GLuint framebuffer = renderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)];
     GLBuffer* pixelPackBuffer = GLBuffer_getBound(GL_PIXEL_PACK_BUFFER);
     PixelReadCache* pixelReadCache = renderer->pixelReadCache;
-    if (pixelReadCache && !pixelPackBuffer && x == 0 && y == 0 &&
+    if (pixelReadCache && pixelReadCache->valid && !pixelPackBuffer && x == 0 && y == 0 &&
                           pixelReadCache->dataSize == srcDataSize &&
                           pixelReadCache->format == format &&
                           pixelReadCache->type == type &&
@@ -1486,6 +1513,7 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
         pixelReadCache->format = format;
         pixelReadCache->type = type;
         pixelReadCache->frameIndex = renderer->frameCount;
+        pixelReadCache->valid = true;
         memcpy(pixelReadCache->data, pixels, srcDataSize);
     }
 
