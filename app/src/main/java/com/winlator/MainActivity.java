@@ -221,7 +221,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
         ComponentInstaller.installWithProgress(this, Uri.fromFile(file), name, category, () -> {
             deleteCacheCopy(file);
             openContentsPage(category);
-        });
+        }, () -> deleteCacheCopy(file));
     }
 
     // 外部导入复制到缓存目录的临时包,用完即删
@@ -232,9 +232,17 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     // 组件装好后切到组件管理页并定位到对应类别
     private void openContentsPage(String category) {
         if (category == null) return;
-        if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)) return;
-
         pendingContentsCategory = category;
+        // onNewIntent 可能发生在 Activity 尚未恢复时(后台被唤起),此时不能做 fragment 事务,留给 onResume
+        if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)) return;
+        applyPendingContentsCategory();
+    }
+
+    private void applyPendingContentsCategory() {
+        String category = pendingContentsCategory;
+        if (category == null) return;
+        if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return;
+
         NavigationView navigationView = findViewById(R.id.NavigationView);
         if (navigationView == null) {
             showFragment(ContentsFragment.newInstance(category));
@@ -250,6 +258,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     protected void onResume() {
         super.onResume();
         applyPendingWhpImport();
+        applyPendingContentsCategory();
     }
 
     @Override

@@ -81,6 +81,10 @@ public abstract class ComponentInstaller {
      * 安装过程拿不到进度,统一用转圈;成功后回调 onSuccess(UI 线程)。
      */
     public static void installWithProgress(final Activity activity, final Uri uri, final String name, final String category, final Runnable onSuccess) {
+        installWithProgress(activity, uri, name, category, onSuccess, null);
+    }
+
+    public static void installWithProgress(final Activity activity, final Uri uri, final String name, final String category, final Runnable onSuccess, final Runnable onFailure) {
         final DownloadProgressDialog dialog = new DownloadProgressDialog(activity);
         dialog.showIndeterminate(R.string.whp_import_installing);
         new Thread(() -> {
@@ -99,6 +103,7 @@ public abstract class ComponentInstaller {
                     dialog.close();
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     AppUtils.showToast(activity, activity.getString(R.string.whp_import_failed, String.valueOf(e.getMessage())));
+                    if (onFailure != null) onFailure.run();
                 });
             }
         }).start();

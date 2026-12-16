@@ -169,6 +169,10 @@ public class WhpImportActivity extends AppCompatActivity {
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
             finish();
+        }, () -> {
+            // 失败时复位 busy,否则返回键一直被拦、Activity 无法退出
+            busy.set(false);
+            finish();
         });
     }
 
