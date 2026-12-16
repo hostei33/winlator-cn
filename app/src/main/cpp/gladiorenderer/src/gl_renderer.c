@@ -781,107 +781,133 @@ void GLRenderer_destroy(GLRenderer* renderer) {
     }
 }
 
+static void setParamBool(void* params, GLenum type, GLboolean value) {
+    if (!params) return;
+    if (type == GL_FLOAT) *(GLfloat*)params = value ? 1.0f : 0.0f;
+    else if (type == GL_BOOL) *(GLboolean*)params = value ? GL_TRUE : GL_FALSE;
+    else *(GLint*)params = value ? GL_TRUE : GL_FALSE;
+}
+
+static void setParamInt(void* params, GLenum type, GLint value) {
+    if (!params) return;
+    if (type == GL_FLOAT) *(GLfloat*)params = (GLfloat)value;
+    else if (type == GL_BOOL) *(GLboolean*)params = value != 0;
+    else *(GLint*)params = value;
+}
+
+static void setParamFloat(void* params, GLenum type, GLfloat value) {
+    if (!params) return;
+    if (type == GL_FLOAT) *(GLfloat*)params = value;
+    else if (type == GL_BOOL) *(GLboolean*)params = value != 0.0f;
+    else *(GLint*)params = (GLint)value;
+}
+
+static void setParamFloatv(void* params, GLenum type, const GLfloat* values, int count) {
+    if (!params) return;
+    if (type == GL_FLOAT) memcpy(params, values, count * sizeof(GLfloat));
+    else if (type == GL_BOOL) {
+        for (int i = 0; i < count; i++) ((GLboolean*)params)[i] = values[i] != 0.0f;
+    }
+    else {
+        for (int i = 0; i < count; i++) ((GLint*)params)[i] = (GLint)values[i];
+    }
+}
+
 int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void* params) {
-    int paramSize = type == GL_BOOL ? sizeof(GLboolean) : sizeof(GLint);
+    int elementSize = type == GL_BOOL ? sizeof(GLboolean) : (type == GL_FLOAT ? sizeof(GLfloat) : sizeof(GLint));
+    int paramSize = elementSize;
 
     switch (pname) {
         case GL_PROJECTION_MATRIX:
-            if (params) memcpy(params, GLRenderer_getMatrixFromStack(renderer, PROJECTION_MATRIX_INDEX), MAT4_SIZE);
-            paramSize = MAT4_SIZE;
+            setParamFloatv(params, type, GLRenderer_getMatrixFromStack(renderer, PROJECTION_MATRIX_INDEX), 16);
+            paramSize = 16 * elementSize;
             break;
         case GL_MODELVIEW_MATRIX:
-            if (params) memcpy(params, GLRenderer_getMatrixFromStack(renderer, MODEL_VIEW_MATRIX_INDEX), MAT4_SIZE);
-            paramSize = MAT4_SIZE;
+            setParamFloatv(params, type, GLRenderer_getMatrixFromStack(renderer, MODEL_VIEW_MATRIX_INDEX), 16);
+            paramSize = 16 * elementSize;
             break;
         case GL_TEXTURE_MATRIX:
-            if (params) memcpy(params, GLRenderer_getMatrixFromStack(renderer, TEXTURE_MATRIX_INDEX), MAT4_SIZE);
-            paramSize = MAT4_SIZE;
+            setParamFloatv(params, type, GLRenderer_getMatrixFromStack(renderer, TEXTURE_MATRIX_INDEX), 16);
+            paramSize = 16 * elementSize;
             break;
         case GL_MATRIX_MODE: {
             // not part of OpenGL ES: the driver rejects the query and the reply would be uninitialized
-            GLenum mode = GL_MODELVIEW + renderer->matrixIndex;
-            if (params) {
-                if (type == GL_FLOAT) *(GLfloat*)params = (GLfloat)mode;
-                else if (type == GL_BOOL) *(GLboolean*)params = GL_TRUE;
-                else *(GLint*)params = (GLint)mode;
-            }
+            setParamInt(params, type, GL_MODELVIEW + renderer->matrixIndex);
             break;
         }
         case GL_MAX_PROJECTION_STACK_DEPTH:
         case GL_MAX_TEXTURE_STACK_DEPTH:
-            if (params) *(GLint*)params = 2;
+            setParamInt(params, type, 2);
             break;
         case GL_MAX_MODELVIEW_STACK_DEPTH:
-            if (params) *(GLint*)params = 32;
+            setParamInt(params, type, 32);
             break;
         case GL_MAX_LIGHTS:
-            if (params) *(GLint*)params = MAX_LIGHTS;
+            setParamInt(params, type, MAX_LIGHTS);
             break;
         case GL_MAX_CLIP_PLANES:
-            if (params) *(GLint*)params = 6;
+            setParamInt(params, type, 6);
             break;
-        case GL_NUM_EXTENSIONS:
-            if (params) getGLExtensions(params);
+        case GL_NUM_EXTENSIONS: {
+            int count = 0;
+            getGLExtensions(&count);
+            setParamInt(params, type, count);
             break;
+        }
         case GL_STEREO:
-            if (params) *(GLboolean*)params = 0;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, 0);
             break;
         case GL_AUX_BUFFERS:
-            if (params) *(GLint*)params = 0;
+            setParamInt(params, type, 0);
             break;
         case GL_MAX_TEXTURE_UNITS:
         case GL_MAX_TEXTURE_COORDS:
         case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS:
         case GL_MAX_TEXTURE_IMAGE_UNITS:
-            if (params) *(GLint*)params = MAX_TEXTURES;
+            setParamInt(params, type, MAX_TEXTURES);
             break;
         case GL_MAX_RECTANGLE_TEXTURE_SIZE:
         case GL_MAX_TEXTURE_SIZE:
-            if (params) *(GLint*)params = 4096;
+            setParamInt(params, type, 4096);
             break;
         case GL_FOG:
-            if (params) *(GLboolean*)params = renderer->state.fog.enabled;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, renderer->state.fog.enabled);
             break;
         case GL_FOG_COLOR:
-            if (params) memcpy(params, renderer->state.fog.color, sizeof(renderer->state.fog.color));
-            paramSize = sizeof(renderer->state.fog.color);
+            setParamFloatv(params, type, renderer->state.fog.color, 4);
+            paramSize = 4 * elementSize;
             break;
         case GL_FOG_DENSITY:
-            if (params) *(GLfloat*)params = renderer->state.fog.density;
+            setParamFloat(params, type, renderer->state.fog.density);
             break;
         case GL_FOG_START:
-            if (params) *(GLfloat*)params = renderer->state.fog.start;
+            setParamFloat(params, type, renderer->state.fog.start);
             break;
         case GL_FOG_END:
-            if (params) *(GLfloat*)params = renderer->state.fog.end;
+            setParamFloat(params, type, renderer->state.fog.end);
             break;
         case GL_FOG_MODE:
-            if (params) *(GLfloat*)params = renderer->state.fog.mode;
+            setParamInt(params, type, renderer->state.fog.mode);
             break;
         case GL_CONTEXT_PROFILE_MASK:
-            if (params) *(GLint*)params = (GL_CONTEXT_CORE_PROFILE_BIT | GL_CONTEXT_COMPATIBILITY_PROFILE_BIT);
+            setParamInt(params, type, (GL_CONTEXT_CORE_PROFILE_BIT | GL_CONTEXT_COMPATIBILITY_PROFILE_BIT));
             break;
         case GL_SHADE_MODEL:
-            if (params) *(GLint*)params = renderer->state.shadeModel;
+            setParamInt(params, type, renderer->state.shadeModel);
             break;
         case GL_LIGHTING:
-            if (params) *(GLboolean*)params = renderer->state.lighting;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, renderer->state.lighting);
             break;
         case GL_COLOR_MATERIAL:
-            if (params) *(GLboolean*)params = renderer->state.colorMaterial.enabled;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, renderer->state.colorMaterial.enabled);
             break;
         case GL_MAJOR_VERSION:
-        case GL_MINOR_VERSION:
-            if (params) {
-                int version[2];
-                sscanf(GL_STRING_VERSION, "%d.%d", &version[0], &version[1]);
-                *(GLint*)params = version[pname - GL_MAJOR_VERSION];
-            }
+        case GL_MINOR_VERSION: {
+            int version[2];
+            sscanf(GL_STRING_VERSION, "%d.%d", &version[0], &version[1]);
+            setParamInt(params, type, version[pname - GL_MAJOR_VERSION]);
             break;
+        }
         case GL_LINE_SMOOTH:
         case GL_LINE_STIPPLE:
         case GL_POLYGON_STIPPLE:
@@ -891,45 +917,42 @@ int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void*
         case GL_VERTEX_PROGRAM_POINT_SIZE:
         case GL_NORMALIZE:
         case GL_DOUBLEBUFFER:
-            if (params) *(GLboolean*)params = 0;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, 0);
             break;
         case GL_ALPHA_TEST:
-            if (params) *(GLboolean*)params = renderer->state.alphaTest.enabled;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, renderer->state.alphaTest.enabled);
             break;
         case GL_ALPHA_TEST_REF:
-            if (params) *(GLfloat*)params = renderer->state.alphaTest.ref;
+            setParamFloat(params, type, renderer->state.alphaTest.ref);
             break;
         case GL_ALPHA_TEST_FUNC:
-            if (params) *(GLint*)params = renderer->state.alphaTest.func;
+            setParamInt(params, type, renderer->state.alphaTest.func);
             break;
         case GL_CURRENT_COLOR:
-            if (params) memcpy(params, renderer->state.color, sizeof(renderer->state.color));
-            paramSize = sizeof(renderer->state.color);
+            setParamFloatv(params, type, renderer->state.color, 4);
+            paramSize = 4 * elementSize;
             break;
         case GL_CURRENT_NORMAL:
-            if (params) memcpy(params, renderer->state.normal, sizeof(renderer->state.normal));
-            paramSize = sizeof(renderer->state.normal);
+            setParamFloatv(params, type, renderer->state.normal, 3);
+            paramSize = 3 * elementSize;
             break;
-        case GL_CURRENT_TEXTURE_COORDS:
-            if (params) {
-                uint8_t activeTexCoord = renderer->clientState.activeTexCoord;
-                memcpy(params, renderer->state.texCoords[activeTexCoord], sizeof(renderer->state.texCoords[0]));
-            }
-            paramSize = sizeof(renderer->state.texCoords[0]);
+        case GL_CURRENT_TEXTURE_COORDS: {
+            uint8_t activeTexCoord = renderer->clientState.activeTexCoord;
+            setParamFloatv(params, type, renderer->state.texCoords[activeTexCoord], 4);
+            paramSize = 4 * elementSize;
             break;
+        }
         case GL_CLAMP_READ_COLOR:
-            if (params) *(GLint*)params = renderer->state.clampReadColor ? GL_TRUE : GL_FALSE;
+            setParamBool(params, type, renderer->state.clampReadColor);
             break;
         case GL_PROGRAM_ERROR_POSITION_ARB:
-            if (params) *(GLint*)params = -1;
+            setParamInt(params, type, -1);
             break;
         case GL_TEXTURE_BINDING_1D:
         case GL_TEXTURE_BINDING_2D:
         case GL_TEXTURE_BINDING_3D:
         case GL_TEXTURE_BINDING_CUBE_MAP:
-            if (params) *(GLuint*)params = GLTexture_getBindingId(getTexTargetForBinding(pname));
+            setParamInt(params, type, (GLint)GLTexture_getBindingId(getTexTargetForBinding(pname)));
             break;
         case GL_TEXTURE_1D:
         case GL_TEXTURE_2D:
@@ -938,37 +961,49 @@ int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void*
         case GL_TEXTURE_RECTANGLE: {
             uint8_t activeTexture = renderer->clientState.activeTexture;
             uint8_t flags = renderer->state.enabledTextures[activeTexture];
-            if (params) *(GLboolean*)params = (flags & getTexTargetFlag(pname)) ? GL_TRUE : GL_FALSE;
-            paramSize = sizeof(GLboolean);
+            setParamBool(params, type, (flags & getTexTargetFlag(pname)) ? GL_TRUE : GL_FALSE);
             break;
         }
         case GL_ACTIVE_TEXTURE:
-            if (params) *(GLenum*)params = GL_TEXTURE0 + renderer->clientState.activeTexture;
+            setParamInt(params, type, GL_TEXTURE0 + renderer->clientState.activeTexture);
             break;
         default:
             if (pname == GL_POINT_SIZE_RANGE) pname = GL_ALIASED_POINT_SIZE_RANGE;
             if (pname >= GL_LIGHT0 && pname <= GL_LIGHT7) {
                 int index = pname - GL_LIGHT0;
-                if (params) *(GLboolean*)params = index < MAX_LIGHTS ? renderer->lights[index].enabled : 0;
-                paramSize = sizeof(GLboolean);
+                setParamBool(params, type, index < MAX_LIGHTS ? renderer->lights[index].enabled : 0);
                 break;
             }
 
             switch (pname) {
                 case GL_COLOR_WRITEMASK:
-                    paramSize = 4 * sizeof(GLboolean);
+                    paramSize = 4 * elementSize;
                     break;
                 case GL_DEPTH_RANGE:
                 case GL_ALIASED_POINT_SIZE_RANGE:
                 case GL_ALIASED_LINE_WIDTH_RANGE:
-                    paramSize = 2 * sizeof(GLfloat);
+                    paramSize = 2 * elementSize;
                     break;
                 case GL_SCISSOR_BOX:
                 case GL_VIEWPORT:
                 case GL_BLEND_COLOR:
                 case GL_COLOR_CLEAR_VALUE:
-                    paramSize = 4 * sizeof(GLint);
+                    paramSize = 4 * elementSize;
                     break;
+                case GL_MAX_VIEWPORT_DIMS:
+                    paramSize = 2 * elementSize;
+                    break;
+                case GL_COMPRESSED_TEXTURE_FORMATS: {
+                    // The list length is only known at runtime, and the host
+                    // writes the whole list in one call. Sized as a single
+                    // GLint, that write runs past the caller's buffer, which is
+                    // what took the process down when the format list was
+                    // queried.
+                    GLint count = 0;
+                    glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &count);
+                    if (count > 0) paramSize = (int)(count * elementSize);
+                    break;
+                }
             }
 
             switch (type) {
@@ -986,9 +1021,13 @@ int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void*
             if (params && (pname == GL_FRAMEBUFFER_BINDING ||
                            pname == GL_DRAW_FRAMEBUFFER_BINDING ||
                            pname == GL_READ_FRAMEBUFFER_BINDING)) {
-                int framebuffer = *(GLint*)params;
-                if (framebuffer == renderer->displayBuffer) {
-                    *(GLint*)params = 0;
+                GLint framebuffer;
+                if (type == GL_FLOAT) framebuffer = (GLint)*(GLfloat*)params;
+                else if (type == GL_BOOL) framebuffer = *(GLboolean*)params;
+                else framebuffer = *(GLint*)params;
+
+                if (framebuffer == (GLint)renderer->displayBuffer) {
+                    setParamInt(params, type, 0);
                 }
             }
             break;
