@@ -69,6 +69,35 @@
             </intent-filter>
         </activity>
 
+        <!-- 外部/文件管理器打开 .whp:同一后缀对应容器导出包与组件包,由 WhpImportActivity 按内容判别后分流 -->
+        <activity android:name="com.winlator.WhpImportActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/AppThemeDark"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|density|navigation"
+            android:screenOrientation="sensor">
+            <!--
+              文件管理器按 MIME 打开:未知后缀会被统一当作 octet-stream。
+              priority 对系统选择器无效(它按使用习惯重排),但按 queryIntentActivities
+              返回顺序显示的文件管理器会据此排前,无副作用。
+            -->
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="application/octet-stream"/>
+                <data android:scheme="content" android:mimeType="application/x-whp"/>
+                <!-- 老式文件管理器仍可能发 file:// + octet-stream -->
+                <data android:scheme="file" android:mimeType="application/octet-stream"/>
+            </intent-filter>
+            <!-- 发送方不带 MIME 时只能靠路径后缀命中;path 匹配属于最高档 match,天然靠前 -->
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:pathSuffix=".whp"/>
+                <data android:scheme="file" android:pathSuffix=".whp"/>
+            </intent-filter>
+        </activity>
+
         <activity android:name="com.winlator.ControlsEditorActivity"
             android:exported="false"
             android:theme="@style/AppThemeFullscreenDark"

@@ -36,27 +36,32 @@ import androidx.appcompat.app.AlertDialog;      // 使用 AppCompat 版本支持
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.fragment.app.Fragment;
 
-import com.winlator.core.TarCompressorUtils;
+import com.winlator.core.ComponentInstaller;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
 
 public class ContentsFragment extends Fragment {
-    private static final String[] FILE_TYPES = {"dxvk", "box64", "turnip", "virgl", "vkd3d", "wine", "proton"};
+    private static final String ARG_CATEGORY = "category";
+    private static final String[] FILE_TYPES = ComponentInstaller.CATEGORIES;
+
+    // 从外部导入完成后跳转过来时,直接定位到刚装好的类别
+    public static ContentsFragment newInstance(String category) {
+        ContentsFragment fragment = new ContentsFragment();
+        if (category != null) {
+            Bundle args = new Bundle();
+            args.putString(ARG_CATEGORY, category);
+            fragment.setArguments(args);
+        }
+        return fragment;
+    }
     private static final String WHP_EXTENSION = ".whp";
     private static final String TZSD_EXTENSION = ".tzst";
     private static final int CORNER_RADIUS_DP = 12;
     private static final int ELEVATION_DP = 4;
-
-    private static boolean isWineOrProton(String category) {
-        return category.equalsIgnoreCase("wine") || category.equalsIgnoreCase("proton");
-    }
 
     private String baseFilesPath;
     private String currentStoragePath = "installed_components";
@@ -65,7 +70,6 @@ public class ContentsFragment extends Fragment {
     private LinearLayout fileListContainer;
     private Spinner categorySpinner;
     private String currentCategory = FILE_TYPES[0];
-    private String installCategory;
     private Uri selectedFileUri;
 
     private AlertDialog installProgressDialog;
@@ -88,6 +92,18 @@ public class ContentsFragment extends Fragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+
+        String initialCategory = getArguments() != null ? getArguments().getString(ARG_CATEGORY) : null;
+        if (initialCategory != null && categorySpinner != null) {
+            int position = Arrays.asList(FILE_TYPES).indexOf(initialCategory);
+            if (position >= 0) {
+                // setSelection 在 view 未 attach 时不一定回调 onItemSelected,这里同步刷一次
+                currentCategory = initialCategory;
+                categorySpinner.setSelection(position);
+                refreshFileList();
+            }
+        }
+
         AppCompatActivity activity = (AppCompatActivity) getActivity();
         if (activity != null && activity.getSupportActionBar() != null) {
             activity.getSupportActionBar().setTitle("组件管理");
@@ -216,7 +232,7 @@ public class ContentsFragment extends Fragment {
             return;
         }
 
-        String detected = detectCategory(fileName);
+        String detected = ComponentInstaller.detectCategory(fileName);
         if (detected == null) {
             showToast("无法识别文件类别，请确保文件名包含 " + TextUtils.join(", ", FILE_TYPES));
             return;
@@ -226,19 +242,11 @@ public class ContentsFragment extends Fragment {
             return;
         }
 
-        installCategory = detected;
-        showInstallDialog(fileName);
+        // 参数化传递,避免安装过程中再次选文件覆盖成员变量导致装错文件/类别
+        showInstallDialog(selectedFileUri, fileName, detected);
     }
 
-    private String detectCategory(String fileName) {
-        String lower = fileName.toLowerCase();
-        for (String type : FILE_TYPES) {
-            if (lower.contains(type.toLowerCase())) return type;
-        }
-        return null;
-    }
-
-    private void showInstallDialog(String fileName) {
+    private void showInstallDialog(Uri uri, String fileName, String category) {
         new AlertDialog.Builder(requireContext())
                 .setTitle("安全提示")
                 .setMessage("即将安装：" + fileName + "\n请确认文件来源可靠")
@@ -246,11 +254,11 @@ public class ContentsFragment extends Fragment {
                     showInstallProgressDialog();
                     new Thread(() -> {
                         try {
-                            performInstall(fileName);
+                            performInstall(uri, fileName, category);
                             requireActivity().runOnUiThread(() -> {
                                 dismissInstallProgressDialog();
                                 showToast("✔ 安装完成");
-                                currentCategory = installCategory;
+                                currentCategory = category;
                                 int pos = Arrays.asList(FILE_TYPES).indexOf(currentCategory);
                                 if (pos >= 0) categorySpinner.setSelection(pos);
                                 refreshFileList();
@@ -299,51 +307,8 @@ public class ContentsFragment extends Fragment {
         }
     }
 
-    private void performInstall(String fileName) throws Exception {
-        boolean isWine = isWineOrProton(installCategory);
-        String storagePath = isWine ? "rootfs/opt/installed-wine" : "installed_components";
-        String installPath = isWine ? "" : installCategory;
-        File targetDir = new File(baseFilesPath, storagePath + File.separator + installPath);
-        if (!targetDir.exists() && !targetDir.mkdirs()) {
-            throw new Exception("目录创建失败");
-        }
-
-        String baseName = fileName.replaceAll("(?i)" + WHP_EXTENSION + "$", "");
-        try (InputStream input = requireContext().getContentResolver().openInputStream(selectedFileUri)) {
-            if (input == null) throw new Exception("无法读取文件");
-
-            if (isWine) {
-                TarCompressorUtils.Type type = detectCompressionType(selectedFileUri);
-                if (type == null) throw new Exception("不支持的文件格式，请提供 XZ 或 ZSTD 压缩的 Wine/Proton 包");
-                if (!TarCompressorUtils.extract(type, requireContext(), selectedFileUri, targetDir, null)) {
-                    throw new Exception("解压失败");
-                }
-            } else {
-                File outFile = new File(targetDir, baseName + TZSD_EXTENSION);
-                try (OutputStream output = new FileOutputStream(outFile)) {
-                    byte[] buffer = new byte[8192];
-                    int len;
-                    while ((len = input.read(buffer)) != -1) output.write(buffer, 0, len);
-                }
-            }
-        }
-    }
-
-    private TarCompressorUtils.Type detectCompressionType(Uri uri) throws IOException {
-        byte[] magic = new byte[6];
-        try (InputStream is = requireContext().getContentResolver().openInputStream(uri)) {
-            if (is == null || is.read(magic) < 4) return null;
-            if ((magic[0] & 0xFF) == 0xFD && (magic[1] & 0xFF) == 0x37 &&
-                (magic[2] & 0xFF) == 0x7A && (magic[3] & 0xFF) == 0x58 &&
-                (magic[4] & 0xFF) == 0x5A && (magic[5] & 0xFF) == 0x00) {
-                return TarCompressorUtils.Type.XZ;
-            }
-            if ((magic[0] & 0xFF) == 0x28 && (magic[1] & 0xFF) == 0xB5 &&
-                (magic[2] & 0xFF) == 0x2F && (magic[3] & 0xFF) == 0xFD) {
-                return TarCompressorUtils.Type.ZSTD;
-            }
-            return null;
-        }
+    private void performInstall(Uri uri, String fileName, String category) throws Exception {
+        ComponentInstaller.install(requireContext(), uri, fileName, category);
     }
 
     private void sanitizeWineFolderNames(File dir) {
@@ -386,7 +351,7 @@ public class ContentsFragment extends Fragment {
     }
 
     private void refreshFileList() {
-        boolean isWine = isWineOrProton(currentCategory);
+        boolean isWine = ComponentInstaller.isWineOrProton(currentCategory);
         currentStoragePath = isWine ? "rootfs/opt/installed-wine" : "installed_components";
         currentInstallPath = isWine ? "" : currentCategory;
 
@@ -471,7 +436,7 @@ public class ContentsFragment extends Fragment {
     private void deleteFile(String name) {
         File target = new File(baseFilesPath, currentStoragePath + File.separator + currentInstallPath + File.separator + name);
         boolean success;
-        if (isWineOrProton(currentCategory)) {
+        if (ComponentInstaller.isWineOrProton(currentCategory)) {
             int dash = name.indexOf('-');
             if (dash == -1) {
                 showToast("无法识别版本");

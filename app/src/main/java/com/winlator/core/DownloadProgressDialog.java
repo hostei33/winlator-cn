@@ -46,11 +46,35 @@ public class DownloadProgressDialog {
         show(0, onCancelCallback);
     }
 
+    /**
+     * 不确定进度的场景(解压/安装/未知大小的拷贝):显示转圈并隐藏百分比,
+     * 否则会一直停在 0% 让人以为卡住。
+     */
+    public void showIndeterminate(int textResId) {
+        if (isShowing()) close();
+        if (dialog == null) create();
+
+        applyIndeterminate(true);
+        if (textResId > 0) ((TextView)dialog.findViewById(R.id.TextView)).setText(textResId);
+        try {
+            dialog.show();
+        }
+        catch (Exception e) {}
+    }
+
+    private void applyIndeterminate(boolean indeterminate) {
+        if (dialog == null) return;
+        ((CircularProgressIndicator)dialog.findViewById(R.id.CircularProgressIndicator)).setIndeterminate(indeterminate);
+        dialog.findViewById(R.id.TVProgress).setVisibility(indeterminate ? View.GONE : View.VISIBLE);
+    }
+
     public void show(int textResId, final Runnable onCancelCallback) {
         if (isShowing()) return;
         close();
         if (dialog == null) create();
 
+        // 上一次可能是转圈模式,回到确定进度模式(此时对话框未显示,切换是安全的)
+        applyIndeterminate(false);
         if (textResId > 0) ((TextView)dialog.findViewById(R.id.TextView)).setText(textResId);
 
         setProgress(0);
@@ -58,7 +82,11 @@ public class DownloadProgressDialog {
             dialog.findViewById(R.id.BTCancel).setOnClickListener((v) -> onCancelCallback.run());
             dialog.findViewById(R.id.LLBottomBar).setVisibility(View.VISIBLE);
         }
-        dialog.show();
+        // Activity 已销毁时 show 会抛 BadTokenException,进度框显示失败不应让流程崩溃
+        try {
+            dialog.show();
+        }
+        catch (Exception e) {}
     }
 
     public void setProgress(int progress) {

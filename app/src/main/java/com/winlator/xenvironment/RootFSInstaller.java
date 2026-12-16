@@ -46,7 +46,12 @@ public abstract class RootFSInstaller {
         }
     }
 
+    // 安装是异步的,Activity 重建时 onCreate 会再次调用 installIfNeeded,防重入避免两个线程同时写 rootfs
+    private static volatile boolean installing = false;
+
     public static void install(final MainActivity activity) {
+        if (installing) return;
+
         AppUtils.keepScreenOn(activity);
         RootFS rootFS = RootFS.find(activity);
         final File rootDir = rootFS.getRootDir();
@@ -54,29 +59,59 @@ public abstract class RootFSInstaller {
         SettingsFragment.resetPreferenceVersions(activity);
 
         final DownloadProgressDialog dialog = new DownloadProgressDialog(activity);
-        dialog.show(R.string.installing_system_files);
+        // 先解压一遍算总大小,这个阶段没有进度,用转圈;拿到总大小后由下方切回百分比
+        dialog.showIndeterminate(R.string.installing_system_files);
+        // 置位放在真正开始解压前:上面几步若抛异常不会让标志永久卡住
+        installing = true;
         Executors.newSingleThreadExecutor().execute(() -> {
-            clearRootDir(rootDir);
-            final long contentLength = TarCompressorUtils.getContentLength(TarCompressorUtils.Type.ZSTD, activity, FILENAME, rootDir);
-            AtomicLong totalSizeRef = new AtomicLong();
+            boolean success = false;
+            try {
+                clearRootDir(rootDir);
+                final long contentLength = TarCompressorUtils.getContentLength(TarCompressorUtils.Type.ZSTD, activity, FILENAME, rootDir);
+                activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    dialog.close();
+                    dialog.show(R.string.installing_system_files);
+                });
+                AtomicLong totalSizeRef = new AtomicLong();
 
-            boolean success = TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, activity, FILENAME, rootDir, (file, size) -> {
-                if (size > 0) {
-                    long totalSize = totalSizeRef.addAndGet(size);
-                    final int progress = (int)(((float)totalSize / contentLength) * 100);
-                    activity.runOnUiThread(() -> dialog.setProgress(progress));
+                success = TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, activity, FILENAME, rootDir, (file, size) -> {
+                    if (size > 0) {
+                        long totalSize = totalSizeRef.addAndGet(size);
+                        final int progress = (int)(((float)totalSize / contentLength) * 100);
+                        activity.runOnUiThread(() -> dialog.setProgress(progress));
+                    }
+                    return file;
+                });
+
+                if (success) {
+                    rootFS.createRFSVersionFile(LATEST_VERSION);
+                    try {
+                        // 只重置容器缓存标记,失败不影响本次安装结果
+                        resetContainerRFSVersions(activity);
+                    }
+                    catch (Exception e) {
+                        android.util.Log.e("RootFSInstaller", "reset container rfs versions failed", e);
+                    }
                 }
-                return file;
-            });
-
-            if (success) {
-                rootFS.createRFSVersionFile(LATEST_VERSION);
-                resetContainerRFSVersions(activity);
+                else AppUtils.showToast(activity, R.string.unable_to_install_system_files);
             }
-            else AppUtils.showToast(activity, R.string.unable_to_install_system_files);
-
-            dialog.closeOnUiThread();
+            catch (Exception e) {
+                success = false;
+                AppUtils.showToast(activity, R.string.unable_to_install_system_files);
+            }
+            finally {
+                // 异常路径也必须复位,否则本次进程内再也无法安装环境
+                installing = false;
+                dialog.closeOnUiThread();
+                // 环境装好后通知主界面:外部打开 .whp 时挂起的导入需要等这一步才能继续
+                if (success) activity.runOnUiThread(activity::onRootFSInstalled);
+            }
         });
+    }
+
+    public static boolean isInstalling() {
+        return installing;
     }
 
     public static void installIfNeeded(final MainActivity activity) {

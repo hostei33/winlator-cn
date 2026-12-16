@@ -75,27 +75,43 @@ public abstract class TarCompressorUtils {
     public static byte[] readMeta(File source) {
         if (source == null || !source.isFile()) return null;
         try (InputStream in = new BufferedInputStream(new FileInputStream(source), StreamUtils.BUFFER_SIZE)) {
-            int b0 = in.read(), b1 = in.read(), b2 = in.read(), b3 = in.read();
-            if (b0 < 0) return null;
-            int magic = (b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24);
-            if (magic < SKIPPABLE_FRAME_MAGIC || magic > 0x184D2A5F) return null;
-            int s0 = in.read(), s1 = in.read(), s2 = in.read(), s3 = in.read();
-            if (s0 < 0) return null;
-            int len = (s0 & 0xFF) | ((s1 & 0xFF) << 8) | ((s2 & 0xFF) << 16) | ((s3 & 0xFF) << 24);
-            // 防御:拒绝空帧或超大帧(元数据仅描述信息,1MB 足够)
-            if (len <= 0 || len > 1024 * 1024) return null;
-            byte[] data = new byte[len];
-            int off = 0;
-            while (off < len) {
-                int read = in.read(data, off, len - off);
-                if (read < 0) return null;
-                off += read;
-            }
-            return data;
+            return readMeta(in);
         }
         catch (IOException e) {
             return null;
         }
+    }
+
+    // content:// 场景:直接从 URI 流读取头部元数据
+    public static byte[] readMeta(Context context, Uri source) {
+        if (context == null || source == null) return null;
+        try (InputStream in = context.getContentResolver().openInputStream(source)) {
+            if (in == null) return null;
+            return readMeta(new BufferedInputStream(in, StreamUtils.BUFFER_SIZE));
+        }
+        catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] readMeta(InputStream in) throws IOException {
+        int b0 = in.read(), b1 = in.read(), b2 = in.read(), b3 = in.read();
+        if (b0 < 0) return null;
+        int magic = (b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24);
+        if (magic < SKIPPABLE_FRAME_MAGIC || magic > 0x184D2A5F) return null;
+        int s0 = in.read(), s1 = in.read(), s2 = in.read(), s3 = in.read();
+        if (s0 < 0) return null;
+        int len = (s0 & 0xFF) | ((s1 & 0xFF) << 8) | ((s2 & 0xFF) << 16) | ((s3 & 0xFF) << 24);
+        // 防御:拒绝空帧或超大帧(元数据仅描述信息,1MB 足够)
+        if (len <= 0 || len > 1024 * 1024) return null;
+        byte[] data = new byte[len];
+        int off = 0;
+        while (off < len) {
+            int read = in.read(data, off, len - off);
+            if (read < 0) return null;
+            off += read;
+        }
+        return data;
     }
 
     private static void addFile(ArchiveOutputStream tar, File file, String entryName, AtomicLong doneRef, long totalSize, OnProgressListener listener, FileFilter filter) throws IOException {

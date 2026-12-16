@@ -50,6 +50,7 @@ import com.winlator.core.UnitUtils;
 import com.winlator.inputcontrols.ControlsProfile;
 import com.winlator.inputcontrols.InputControlsManager;
 import com.winlator.xenvironment.RootFS;
+import com.winlator.xenvironment.RootFSInstaller;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -70,6 +71,8 @@ public class ContainersFragment extends Fragment {
     private TextView emptyTextView;
     private ContainerManager manager;
     private DownloadProgressDialog progressDialog;
+    // 恢复中禁止再次发起:两次恢复会共用 restore-temp 目录并互相删除
+    private boolean restoring = false;
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -564,6 +567,25 @@ public class ContainersFragment extends Fragment {
         };
     }
 
+    // 外部打开 .whp(容器导出包)的入口:复用恢复流程,confirmed 为 true 时跳过二次确认
+    public void restoreFromExternal(File file, boolean confirmed) {
+        Context context = getContext();
+        if (context == null) return;
+
+        if (file == null || !file.isFile() || !file.getName().toLowerCase().endsWith(WHP_EXTENSION)) {
+            AppUtils.showToast(context, context.getString(R.string.whp_err_read));
+            return;
+        }
+        if (RootFSInstaller.isInstalling() || !RootFS.find(context).isValid()) {
+            AppUtils.showToast(context, context.getString(R.string.whp_err_rootfs));
+            return;
+        }
+
+        if (manager == null) manager = new ContainerManager(context);
+        if (confirmed) restoreContainer(file);
+        else confirmRestoreContainer(file);
+    }
+
     // 恢复前确认对话框:显示备份包信息,用户确认后才恢复
     private void confirmRestoreContainer(File file) {
         Context context = getContext();
@@ -644,7 +666,7 @@ public class ContainersFragment extends Fragment {
 
     // 恢复精简备份包后:补回 wine common dll,清空版本缓存标记与全局图形驱动缓存
     // 使容器首次启动时按 .container 配置(恢复包自带)全量重建 dxvk/驱动/补丁等系统文件
-    private void rebuildLiteContainer(File containerDir) {
+    private void rebuildLiteContainer(File containerDir, Context context) {
         String wineVersion = null;
         File configFile = new File(containerDir, ".container");
         try {
@@ -671,7 +693,7 @@ public class ContainersFragment extends Fragment {
 
         // 2. 清空全局图形驱动缓存,首次启动时重解压图形驱动
         try {
-            android.preference.PreferenceManager.getDefaultSharedPreferences(getContext())
+            android.preference.PreferenceManager.getDefaultSharedPreferences(context)
                     .edit().remove("current_graphics_driver").apply();
         }
         catch (Exception e) {
@@ -685,71 +707,99 @@ public class ContainersFragment extends Fragment {
             return;
         }
 
-        progressDialog.show(R.string.restoring_container);
+        // 恢复期间用户可能离开本页(甚至退出 Activity),缓存 context 避免后台线程 getContext() 返回 null
+        final Context context = getContext();
+        if (context == null) return;
+
+        if (restoring) {
+            AppUtils.showToast(context, R.string.restoring_container);
+            return;
+        }
+        if (RootFSInstaller.isInstalling()) {
+            AppUtils.showToast(context, R.string.whp_err_rootfs);
+            return;
+        }
+        restoring = true;
+
+        // 预扫描(先完整解压一遍算总大小)期间没有进度,先转圈,拿到总大小后再切百分比
+        progressDialog.showIndeterminate(R.string.restoring_container);
         int id = manager.getNextContainerId();
-        File homeDir = new File(RootFS.find(getContext()).getRootDir(), "home");
+        File homeDir = new File(RootFS.find(context).getRootDir(), "home");
         File containerDir = new File(homeDir, RootFS.USER+"-"+id);
         Handler handler = new Handler();
         Executors.newSingleThreadExecutor().execute(() -> {
-            File tempDir = new File(getContext().getCacheDir(), "restore-temp");
-            FileUtils.delete(tempDir);
-            if (!tempDir.mkdirs()) {
-                handler.post(() -> {
-                    progressDialog.close();
-                    AppUtils.showToast(getContext(), R.string.unable_to_restore_container);
-                });
-                return;
-            }
-
-            // 预扫描解压总大小,用于显示恢复进度(rootfs 安装同款方式)
-            final long contentLength = TarCompressorUtils.getContentLength(TarCompressorUtils.Type.ZSTD, file, tempDir);
-            final long[] totalSizeRef = {0};
-            final long[] lastUpdate = {0};
-            boolean success = TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, file, tempDir, (dest, size) -> {
-                if (size > 0 && contentLength > 0) {
-                    long totalSize = totalSizeRef[0] += size;
-                    int percent = (int)(totalSize * 100 / contentLength);
-                    if (percent - lastUpdate[0] >= 1 || percent == 100) {
-                        lastUpdate[0] = percent;
-                        final int p = percent;
-                        handler.post(() -> progressDialog.setProgress(p));
-                    }
-                }
-                return dest;
-            });
-            if (success) {
-                File[] topEntries = tempDir.listFiles();
-                if (topEntries != null && topEntries.length == 1 && topEntries[0].isDirectory() && topEntries[0].getName().startsWith(RootFS.USER+"-")) {
-                    success = topEntries[0].renameTo(containerDir);
-                    if (success) {
-                        success = restoreBoundProfiles(containerDir, id);
-                        if (success) {
-                            restoreComponents(containerDir);
-                            setContainerNameFromMeta(containerDir, file);
-                            // 精简备份包:补回 wine dll + 清缓存标记,首次启动时重建系统文件
-                            JSONObject meta = parseBackupMeta(file);
-                            if (meta != null && meta.optBoolean("lite", false)) {
-                                rebuildLiteContainer(containerDir);
+            File tempDir = new File(context.getCacheDir(), "restore-temp");
+            boolean success = false;
+            try {
+                FileUtils.delete(tempDir);
+                if (tempDir.mkdirs()) {
+                    // 预扫描解压总大小,用于显示恢复进度(rootfs 安装同款方式)
+                    final long contentLength = TarCompressorUtils.getContentLength(TarCompressorUtils.Type.ZSTD, file, tempDir);
+                    handler.post(() -> {
+                        progressDialog.close();
+                        progressDialog.show(R.string.restoring_container);
+                    });
+                    final long[] totalSizeRef = {0};
+                    final long[] lastUpdate = {0};
+                    success = TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, file, tempDir, (dest, size) -> {
+                        if (size > 0 && contentLength > 0) {
+                            long totalSize = totalSizeRef[0] += size;
+                            int percent = (int)(totalSize * 100 / contentLength);
+                            if (percent - lastUpdate[0] >= 1 || percent == 100) {
+                                lastUpdate[0] = percent;
+                                final int p = percent;
+                                handler.post(() -> progressDialog.setProgress(p));
                             }
                         }
+                        return dest;
+                    });
+                    if (success) {
+                        File[] topEntries = tempDir.listFiles();
+                        if (topEntries != null && topEntries.length == 1 && topEntries[0].isDirectory() && topEntries[0].getName().startsWith(RootFS.USER+"-")) {
+                            success = topEntries[0].renameTo(containerDir);
+                            if (success) {
+                                success = restoreBoundProfiles(containerDir, id);
+                                if (success) {
+                                    restoreComponents(containerDir);
+                                    setContainerNameFromMeta(containerDir, file);
+                                    // 精简备份包:补回 wine dll + 清缓存标记,首次启动时重建系统文件
+                                    JSONObject meta = parseBackupMeta(file);
+                                    if (meta != null && meta.optBoolean("lite", false)) {
+                                        rebuildLiteContainer(containerDir, context);
+                                    }
+                                }
+                            }
+                        } else {
+                            success = false;
+                        }
                     }
-                } else {
-                    success = false;
                 }
             }
-            FileUtils.delete(tempDir);
-            if (!success) FileUtils.delete(containerDir);
-            final boolean finalSuccess = success;
-            handler.post(() -> {
-                if (finalSuccess) {
-                    manager = new ContainerManager(getContext());
-                    loadContainersList();
-                    progressDialog.close();
-                } else {
-                    progressDialog.close();
-                    AppUtils.showToast(getContext(), R.string.unable_to_restore_container);
-                }
-            });
+            catch (Exception e) {
+                // 兜底:辅助步骤(profile/组件还原/lite 重建)抛异常时不能让 restoring 和进度框卡死
+                Log.e("RestoreContainer", "restore failed", e);
+                success = false;
+            }
+            finally {
+                FileUtils.delete(tempDir);
+                if (!success) FileUtils.delete(containerDir);
+                final boolean finalSuccess = success;
+                handler.post(() -> {
+                    restoring = false;
+                    // 外部导入复制到缓存目录的临时包,恢复结束即删除
+                    if (file.getPath().startsWith(context.getCacheDir().getPath()+File.separator)) {
+                        FileUtils.delete(file);
+                    }
+                    if (finalSuccess) {
+                        manager = new ContainerManager(context);
+                        loadContainersList();
+                        progressDialog.close();
+                    } else {
+                        progressDialog.close();
+                        AppUtils.showToast(context, R.string.unable_to_restore_container);
+                    }
+                });
+            }
         });
     }
 
