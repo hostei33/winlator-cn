@@ -160,7 +160,7 @@ public class InputDeviceManager implements Pointer.OnPointerMotionListener, Keyb
                 if (grabWindow != null) xServer.grabManager.activatePointerGrab(grabWindow);
             }
 
-            if (grabWindow != null) {
+            if (grabWindow != null && grabWindow.attributes.isEnabled()) {
                 Bitmask eventMask = createPointerEventMask();
                 eventMask.unset(button.flag());
 
@@ -176,9 +176,19 @@ public class InputDeviceManager implements Pointer.OnPointerMotionListener, Keyb
 
                 short[] localPoint = grabWindow.rootPointToLocal(x, y);
                 Window child = grabWindow.isAncestorOf(pointWindow) ? pointWindow : null;
-                // 走抓取感知投递：抓取窗口（如 wine 的 InputOnly 裁剪窗口）通常没订阅 ButtonPressMask，
-                // 若直接 grabWindow.sendEvent 会被丢弃，导致 XI2 裁剪期间点击失效
-                sendEvent(grabWindow, Event.BUTTON_PRESS, new ButtonPress(button.code(), xServer.windowManager.rootWindow, grabWindow, child, x, y, localPoint[0], localPoint[1], eventMask));
+                ButtonPress buttonPress = new ButtonPress(button.code(), xServer.windowManager.rootWindow, grabWindow, child, x, y, localPoint[0], localPoint[1], eventMask);
+                if (grabWindow.hasEventListenerFor(Event.BUTTON_PRESS)) {
+                    // 窗口自身有 ButtonPress 监听者：保持原投递路径，避免影响触摸板拖动
+                    grabWindow.sendEvent(Event.BUTTON_PRESS, buttonPress);
+                }
+                else if (!grabWindow.isInputOutput()) {
+                    // 仅 InputOnly 抓取窗口（wine 的裁剪窗口）未订阅 ButtonPressMask 时，
+                    // 改交给抓取监听者，普通窗口保持原行为
+                    EventListener eventListener = xServer.grabManager.getEventListener();
+                    if (eventListener != null && eventListener.isInterestedIn(Event.BUTTON_PRESS)) {
+                        eventListener.sendEvent(buttonPress);
+                    }
+                }
             }
         }
     }

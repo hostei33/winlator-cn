@@ -172,8 +172,10 @@ public class XServer {
         try (XLock lock = lock(Lockable.WINDOW_MANAGER, Lockable.INPUT_DEVICE)) {
             pointer.setButton(buttonCode, true);
 
+            // 不发送 XI2 raw button 事件：wine 在 ClipCursor 裁剪期间会同时处理 core ButtonPress
+            // 与 XI_RawButtonPress，两条路径都会合成一次鼠标输入，导致重复点击/拖动异常
             XInputExtension xInputExtension = getExtension(XInputExtension.class);
-            if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), true);
+            // if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), true);
         }
     }
 
@@ -198,8 +200,9 @@ public class XServer {
         try (XLock lock = lock(Lockable.WINDOW_MANAGER, Lockable.INPUT_DEVICE)) {
             pointer.setButton(buttonCode, false);
 
+            // 同上：raw button 与 core ButtonRelease 重复，禁用
             XInputExtension xInputExtension = getExtension(XInputExtension.class);
-            if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), false);
+            // if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), false);
         }
     }
 
