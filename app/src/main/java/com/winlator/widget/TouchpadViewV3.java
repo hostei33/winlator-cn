@@ -434,7 +434,7 @@ public class TouchpadViewV3 extends View implements View.OnCapturedPointerListen
                             if (swapMouseButtons) releasePointerButtonRight(finger1);
                             else releasePointerButtonLeft(finger1);
                         }
-                    } else if (finger1.isTap()) {
+                    } else if (!fromTwoFingers && finger1.isTap()) {
                         if (swapMouseButtons) {
                             pressPointerButtonRight(finger1);
                             releasePointerButtonRight(finger1);
