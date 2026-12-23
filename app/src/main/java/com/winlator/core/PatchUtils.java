@@ -79,7 +79,7 @@ public final class PatchUtils {
 
     private static Map<String, Set<String>> buildWhitelist() {
         Map<String, Set<String>> map = new HashMap<>();
-        map.put("etc/fonts/conf.dd", set("README"));
+        map.put("etc/fonts/conf.d", set("README"));
         map.put("etc/fonts", set("fonts.conf"));
         map.put("etc", set("ld.so.cache"));
         map.put("etc/pulse", set("client.conf"));
