@@ -255,7 +255,7 @@ public class ContainerDetailFragment extends Fragment {
 
                     saveWineRegistryKeys(view);
 
-                    boolean requireRestart = graphicsDriver.equals(GraphicsDrivers.VORTEK) && VortekConfigDialog.isRequireRestart(oldGraphicsDriverConfig, graphicsDriverConfig);
+                    boolean requireRestart = graphicsDriver.equals(GraphicsDrivers.VORTEK) && VortekConfigDialog.isRequireRestart(context, oldGraphicsDriverConfig, graphicsDriverConfig);
                     if (requireRestart) ContentDialog.confirm(context, R.string.the_settings_have_been_changed_do_you_want_to_restart_the_app, () -> AppUtils.restartApplication(context));
 
                     getActivity().onBackPressed();

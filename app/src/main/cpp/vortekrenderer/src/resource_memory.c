@@ -39,6 +39,26 @@ ResourceMemory* ResourceMemory_allocate(VkContext* context, VkDevice device, VkM
         bool hasExternalMemoryFd = context->hasExternalMemoryFd;
         bool hasExternalMemoryDMABuf = context->hasExternalMemoryDMABuf;
 
+        if (context->resourceMemoryType == RESOURCE_MEMORY_TYPE_AUTO && context->forceCoherentHostMemory &&
+            context->hasExternalMemoryDMABuf) {
+            // FristOneRR PanVK exports opaque-fd host-visible buffers through a
+            // CPU-cached mapping: writes made by the guest process on another
+            // core stay in that core's cache and are not visible to the GPU
+            // (the driver advertises HOST_COHERENT, so DXVK never flushes).
+            // That surfaced as intermittent garbled text/vertex buffers in
+            // DXVK (TestD3D HUD smear). Use the app-owned dma-heap buffer
+            // instead: dmabuf_alloc prefers /dev/dma_heap/system-uncached, so
+            // the guest's mapping is coherent with the GPU, and PanVK imports
+            // it via VK_EXT_external_memory_dma_buf.
+            hasExternalMemoryFd = false;
+            hasExternalMemoryDMABuf = true;
+            static bool loggedCoherentFallback = false;
+            if (!loggedCoherentFallback) {
+                loggedCoherentFallback = true;
+                println("vortek: FristOneRR host-visible memory: using coherent dma-heap path");
+            }
+        }
+
         switch (context->resourceMemoryType) {
             case RESOURCE_MEMORY_TYPE_OPAQUE_FD:
                 hasExternalMemoryFd = true;
@@ -108,6 +128,7 @@ ResourceMemory* ResourceMemory_allocate(VkContext* context, VkDevice device, VkM
         else {
             if ((getMemoryPropertyFlags(memoryInfo->memoryTypeIndex) & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
                 memoryInfo->memoryTypeIndex = getMemoryTypeIndex(0x7FFFFFFF, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                if (memoryInfo->memoryTypeIndex == MEMORY_TYPE_INDEX_INVALID) goto error;
             }
 
             bool useExternalMemoryAHB = !hasExternalMemoryDMABuf;

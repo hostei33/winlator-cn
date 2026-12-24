@@ -617,4 +617,21 @@
     <string name="external_launch_mount_conflict">一次启动最多挂载一个额外目录，或请求的盘符冲突</string>
     <string name="async_pipeline_creation">异步管线创建</string>
     <string name="file_location">文件位置</string>
+    <string name="vortek_driver">Vortek 驱动</string>
+    <string name="panvk_driver_hint">内置的 Mesa PanVK 26.3（上游 Mesa + kbase）适用于 FristOneRR 包未覆盖的 Mali GPU（包括较新的 CSF 型号）。FristOneRR 支持的 Mali GPU（如 Mali-G57）默认使用内置 FristOneRR 4.0.1 包。Termux 构建的包（如 2.0-rc1）依赖 libz.so.1/libzstd.so.1，本应用无法加载。</string>
+    <string name="panvk_driver_unloadable">PanVK 驱动 %1$s 无法在当前版本加载（缺少：%2$s）。请选择其他 PanVK 驱动，将以非 PanVK 模式启动。</string>
+    <string name="panvk_driver_auto_switched">PanVK 驱动 %1$s 无法加载（缺少：%2$s），已改用 %3$s。</string>
+    <string name="panvk_driver_library_missing">PanVK 驱动 %1$s 缺少 Vulkan 库，请重新安装完整的驱动包。</string>
+    <string name="panvk_driver_none">未安装可用的 PanVK 驱动。请重新安装应用或导入 PanVK 驱动包。</string>
+    <string name="panvk_driver_status_unloadable">无法加载此驱动：缺少 %1$s</string>
+    <string name="panvk_fristonerr_wrapper">FristOneRR 包装器</string>
+    <string name="panvk_fristonerr_wrapper_hint">通过 FristOneRR 包装器加载所选 PanVK 驱动（BC 转 ASTC、DXVK 1.x 特性模拟），替代 Vortek 内置的 PanVK 处理。</string>
+    <string name="panvk_heap_mb">GPU 堆（PANVK_HEAP_MB）</string>
+    <string name="panvk_tiler_heap_mb">分块堆（PANVK_TILER_HEAP_MB）</string>
+    <string name="panvk_poly_heap_mb">多边形堆（PANVK_POLY_HEAP_MB）</string>
+    <string name="panvk_auto_default">自动（驱动默认）</string>
+    <string name="panvk_stencil_late">延迟模板（修复黑色三角形；可能使画面变暗或变慢）</string>
+    <string name="panvk_trace">驱动跟踪（输出 PanVK 调试日志）</string>
+    <string name="panvk_atom_stride">Exynos 原子步长（PANVK_ATOM_STRIDE=56）</string>
+    <string name="panvk_atom_stride_hint">三星 Exynos 2100/1380（Mali-G78/G68）设备必须开启以修复黑屏，其他 GPU 请保持关闭。</string>
 </resources>

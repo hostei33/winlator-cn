@@ -128,6 +128,16 @@ public abstract class GPUHelper {
         return (short)(matcher.find() ? Integer.parseInt(matcher.group(1)) : 0);
     }
 
+    public static boolean isMaliGpu(Context context) {
+        String renderer = glGetRenderer(context);
+        return renderer != null && renderer.toLowerCase(Locale.ENGLISH).contains("mali");
+    }
+
+    public static boolean isAdrenoGpu(Context context) {
+        String renderer = glGetRenderer(context);
+        return renderer != null && renderer.toLowerCase(Locale.ENGLISH).contains("adreno");
+    }
+
     public static int vkMakeVersion(String value) {
         final Pattern pattern = Pattern.compile("([0-9]+)\\.([0-9]+)\\.?([0-9]+)?");
         Matcher matcher = pattern.matcher(value);

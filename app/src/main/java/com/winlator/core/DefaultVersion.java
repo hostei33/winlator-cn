@@ -1,6 +1,9 @@
 package com.winlator.core;
 
+import android.content.Context;
+
 import com.winlator.container.GraphicsDrivers;
+import com.winlator.contentdialog.VortekConfigDialog;
 
 import java.util.Locale;
 
@@ -28,6 +31,24 @@ public abstract class DefaultVersion {
         int vkApiVersion = 0;
         if (vulkanDriver != null && vulkanDriver.equals(GraphicsDrivers.VORTEK)) vkApiVersion = GPUHelper.vkGetApiVersion();
         return vulkanDriver == null || vulkanDriver.equals(GraphicsDrivers.TURNIP) || vkApiVersion >= GPUHelper.vkMakeVersion(1, 3, 0) ? MAJOR_DXVK : MINOR_DXVK;
+    }
+
+    /**
+     * Default DXVK for a Vortek/PanVK session. PanVK runs through the Vortek
+     * slot, so the plain DXVK(vulkanDriver) overload only probes the system
+     * Mali Vulkan version and would pick DXVK 1.x on devices whose stock
+     * driver is Vulkan 1.1 even though PanVK provides Vulkan 1.3. If no
+     * PanVK package is loadable the renderer falls back to the system driver,
+     * which keeps the 1.x default.
+     */
+    public static String DXVK(Context context, String vulkanDriver, String graphicsDriverConfig) {
+        if (context != null && GraphicsDrivers.VORTEK.equals(vulkanDriver)) {
+            KeyValueSet config = new KeyValueSet(graphicsDriverConfig != null ? graphicsDriverConfig : "");
+            if (VortekConfigDialog.DRIVER_PANVK.equals(VortekConfigDialog.resolveDriverMode(context, config))) {
+                return PanvkDriver.hasLoadableDriver(context) ? MAJOR_DXVK : MINOR_DXVK;
+            }
+        }
+        return DXVK(vulkanDriver);
     }
 
     public static String valueOf(String name) {

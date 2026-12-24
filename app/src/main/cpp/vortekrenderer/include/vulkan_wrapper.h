@@ -5,9 +5,20 @@
 
 #include "vortek.h"
 
+// VkIcdGetInstanceProcAddr-style entrypoint. Some host drivers (the
+// FristOneRR wrapper, for one) are real ICDs and only export vk_icd* symbols;
+// Vortek then reaches every entrypoint through this bridge.
+typedef PFN_vkVoidFunction (VKAPI_PTR *PFN_vkIcdGetInstanceProcAddr)(VkInstance instance, const char* pName);
+extern PFN_vkIcdGetInstanceProcAddr vortekIcdGetInstanceProcAddr;
+PFN_vkVoidFunction VKAPI_CALL vortekIcdGetInstanceProcAddrShim(VkInstance instance, const char* pName);
+
 typedef struct VulkanWrapper {
     PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
+    // Instance that produced this wrapper, kept for the rare fallback where a
+    // device was created but its dispatch could not be resolved and has to be
+    // destroyed through the instance proc-address resolver.
+    VkInstance instance;
 #if ENABLE_VALIDATION_LAYER
     PFN_vkCreateDebugReportCallbackEXT vkCreateDebugReportCallback;
     PFN_vkDestroyDebugReportCallbackEXT vkDestroyDebugReportCallback;
@@ -284,6 +295,12 @@ static inline void* findVulkanInstanceFunc(VulkanWrapper* vulkanWrapper, VkInsta
 }
 
 static inline void* findVulkanDeviceFunc(VulkanWrapper* vulkanWrapper, VkDevice device, char* name) {
+    // ICD-only drivers do not export vkGetDeviceProcAddr; loadVulkanInstanceFuncs()
+    // resolves it through vk_icdGetInstanceProcAddr(instance, ...). If that also
+    // failed (broken ICD), return NULL instead of dereferencing a NULL pointer
+    // and taking the whole app process -- and the running XServer -- down.
+    if (!vulkanWrapper->vkGetDeviceProcAddr) return NULL;
+
     char nameBuf[128];
     const char* suffixes[] = {"", "KHR", "EXT"};
     for (int i = 0; i < ARRAY_SIZE(suffixes); i++) {
@@ -301,9 +318,35 @@ static inline void initVulkanWrapper(VulkanWrapper* vulkanWrapper, void* libvulk
     vulkanWrapper->vkEnumerateInstanceExtensionProperties = dlsym(libvulkan, "vkEnumerateInstanceExtensionProperties");
     vulkanWrapper->vkGetInstanceProcAddr = dlsym(libvulkan, "vkGetInstanceProcAddr");
     vulkanWrapper->vkGetDeviceProcAddr = dlsym(libvulkan, "vkGetDeviceProcAddr");
+
+    if (!vulkanWrapper->vkCreateInstance || !vulkanWrapper->vkGetInstanceProcAddr) {
+        vortekIcdGetInstanceProcAddr = (PFN_vkIcdGetInstanceProcAddr)dlsym(libvulkan, "vk_icdGetInstanceProcAddr");
+        if (vortekIcdGetInstanceProcAddr) {
+            if (!vulkanWrapper->vkCreateInstance)
+                vulkanWrapper->vkCreateInstance = (PFN_vkCreateInstance)vortekIcdGetInstanceProcAddr(NULL, "vkCreateInstance");
+            if (!vulkanWrapper->vkEnumerateInstanceVersion)
+                vulkanWrapper->vkEnumerateInstanceVersion = (PFN_vkEnumerateInstanceVersion)vortekIcdGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+            if (!vulkanWrapper->vkEnumerateInstanceExtensionProperties)
+                vulkanWrapper->vkEnumerateInstanceExtensionProperties = (PFN_vkEnumerateInstanceExtensionProperties)vortekIcdGetInstanceProcAddr(NULL, "vkEnumerateInstanceExtensionProperties");
+            if (!vulkanWrapper->vkGetInstanceProcAddr)
+                vulkanWrapper->vkGetInstanceProcAddr = vortekIcdGetInstanceProcAddrShim;
+        }
+    }
 }
 
 static inline void loadVulkanInstanceFuncs(VulkanWrapper* vulkanWrapper, VkInstance instance) {
+    vulkanWrapper->instance = instance;
+
+    // An ICD-only library exposes the whole dispatch through
+    // vk_icdGetInstanceProcAddr(instance, ...), including the loader-facing
+    // vkGetDeviceProcAddr that dlsym() cannot find in such packages. Resolve it
+    // while the instance is valid: vkCreateDevice succeeds first and
+    // loadVulkanDeviceFuncs() runs immediately afterwards, so leaving this NULL
+    // made every wrapper-mode launch crash right after device creation.
+    if (!vulkanWrapper->vkGetDeviceProcAddr) {
+        vulkanWrapper->vkGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
+            findVulkanInstanceFunc(vulkanWrapper, instance, "vkGetDeviceProcAddr");
+    }
 #if ENABLE_VALIDATION_LAYER
     vulkanWrapper->vkCreateDebugReportCallback = findVulkanInstanceFunc(vulkanWrapper, instance, "vkCreateDebugReportCallback");
     vulkanWrapper->vkDestroyDebugReportCallback = findVulkanInstanceFunc(vulkanWrapper, instance, "vkDestroyDebugReportCallback");

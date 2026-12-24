@@ -226,6 +226,11 @@ public class WindowManager extends XResourceManager {
         }
     }
 
+    public void resizeWindow(Window window, short width, short height) {
+        if (width <= 0 || height <= 0) return;
+        changeWindowGeometry(window, window.getX(), window.getY(), width, height);
+    }
+
     private void changeWindowZOrder(Window.StackMode stackMode, Window window, Window sibling) {
         Window parent = window.getParent();
         switch (stackMode) {

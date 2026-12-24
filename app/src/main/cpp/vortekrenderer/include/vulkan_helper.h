@@ -11,6 +11,9 @@ static const char* validationLayers[] = {"VK_LAYER_KHRONOS_validation"};
 
 #define MAKE_ENGINE_VERSION(x, y, z) (((x) << 22) | ((y) << 12) | (z))
 
+// Returned by getMemoryTypeIndex() when no memory type satisfies the request.
+#define MEMORY_TYPE_INDEX_INVALID UINT32_MAX
+
 typedef struct DeviceMemoryInfo {
     VkMemoryType* memoryTypes;
     int memoryTypeCount;
@@ -23,7 +26,7 @@ static const char* globalImplementedDeviceExtensions[] = {"VK_KHR_swapchain", "V
 extern VulkanWrapper vulkanWrapper;
 
 extern void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplicationInfo* applicationInfo);
-extern void initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDevice device);
+extern bool initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDevice device);
 extern uint32_t getMemoryTypeIndex(uint32_t typeBits, VkFlags properties);
 extern uint32_t getMemoryPropertyFlags(uint32_t memoryTypeIndex);
 extern bool isHostVisibleMemory(uint32_t memoryTypeIndex);

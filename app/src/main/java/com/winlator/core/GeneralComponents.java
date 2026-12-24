@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 public abstract class GeneralComponents {
     public enum InstallMode {DOWNLOAD, FILE, BOTH}
@@ -232,13 +233,13 @@ public abstract class GeneralComponents {
         return filename.replace(type.lowerName()+"-", "").replace(".tzst", "").replace(".sf2", "");
     }
 
-    private static void downloadComponentFile(final Type type, final String filename, final Spinner spinner, final String defaultItem) {
+    private static void downloadComponentFile(final Type type, final String filename, final Spinner spinner, final String defaultItem, final Predicate<String> filter) {
         final Activity activity = (Activity)spinner.getContext();
         File destination = new File(getComponentDir(type, activity), filename);
         if (destination.isFile()) destination.delete();
         HttpUtils.download(activity, String.format(INSTALLABLE_COMPONENTS_URL, type.lowerName()+"/"+filename), destination, (success) -> {
             if (success) {
-                loadSpinner(type, spinner, parseDisplayText(type, filename), defaultItem);
+                loadSpinner(type, spinner, parseDisplayText(type, filename), defaultItem, filter);
             }
             else AppUtils.showToast(activity, R.string.a_network_error_occurred);
         });
@@ -279,7 +280,7 @@ public abstract class GeneralComponents {
         FileUtils.delete(tempDir);
     }
 
-    private static void openFileForInstall(final MainActivity activity, final Type type, final Spinner spinner, final String defaultItem) {
+    private static void openFileForInstall(final MainActivity activity, final Type type, final Spinner spinner, final String defaultItem, final Predicate<String> filter) {
         activity.setOpenFileCallback((uri) -> {
             String path = FileUtils.getFilePathFromUri(uri);
             File source;
@@ -297,7 +298,7 @@ public abstract class GeneralComponents {
                         String filename = FileUtils.getName(path);
                         File destination = new File(getComponentDir(type, activity), filename);
                         if (destination.isFile()) FileUtils.delete(destination);
-                        if (FileUtils.copy(source, destination)) loadSpinner(type, spinner, parseDisplayText(type, filename), defaultItem);
+                        if (FileUtils.copy(source, destination)) loadSpinner(type, spinner, parseDisplayText(type, filename), defaultItem, filter);
                         break;
                     }
                     case ADRENOTOOLS_DRIVER: {
@@ -308,7 +309,7 @@ public abstract class GeneralComponents {
                             File destination = new File(getComponentDir(type, activity), filename);
                             if (destination.isDirectory()) FileUtils.delete(destination);
                             destination.mkdirs();
-                            if (ZipUtils.extract(source, destination)) loadSpinner(type, spinner, filename, defaultItem);
+                            if (ZipUtils.extract(source, destination)) loadSpinner(type, spinner, filename, defaultItem, filter);
                         }
                         break;
                     }
@@ -332,7 +333,7 @@ public abstract class GeneralComponents {
 
                             if (contentType.equals(type.name()) && !identifier.isEmpty() && filesJSONArray != null) {
                                 installFromPackagedFile(activity, compressedType, type, source, identifier, filesJSONArray);
-                                loadSpinner(type, spinner, identifier, defaultItem);
+                                loadSpinner(type, spinner, identifier, defaultItem, filter);
                             }
                         }
                         if (deleteSource) FileUtils.delete(source);
@@ -349,7 +350,7 @@ public abstract class GeneralComponents {
         activity.startActivityForResult(intent, MainActivity.OPEN_FILE_REQUEST_CODE);
     }
 
-    private static void showDownloadableListDialog(Type type, final Spinner spinner, final String defaultItem) {
+    private static void showDownloadableListDialog(Type type, final Spinner spinner, final String defaultItem, final Predicate<String> filter) {
         final Activity activity = (Activity)spinner.getContext();
         final PreloaderDialog preloaderDialog = new PreloaderDialog(activity);
         preloaderDialog.show(R.string.loading);
@@ -367,7 +368,7 @@ public abstract class GeneralComponents {
                 }
 
                 ContentDialog.showSelectionList(activity, R.string.install_component, items, false, (positions) -> {
-                    if (!positions.isEmpty()) downloadComponentFile(type, filenames[positions.get(0)], spinner, defaultItem);
+                    if (!positions.isEmpty()) downloadComponentFile(type, filenames[positions.get(0)], spinner, defaultItem, filter);
                 });
             }
             else AppUtils.showToast(activity, R.string.a_network_error_occurred);
@@ -375,15 +376,19 @@ public abstract class GeneralComponents {
     }
 
     public static void initViews(final Type type, View toolbox, final Spinner spinner, final String selectedItem, final String defaultItem) {
+        initViews(type, toolbox, spinner, selectedItem, defaultItem, null);
+    }
+
+    public static void initViews(final Type type, View toolbox, final Spinner spinner, final String selectedItem, final String defaultItem, final Predicate<String> filter) {
         final Context context = spinner.getContext();
         toolbox.findViewWithTag("install").setOnClickListener((v) -> {
             InstallMode installMode = type.getInstallMode();
             switch (installMode) {
                 case DOWNLOAD:
-                    showDownloadableListDialog(type, spinner, defaultItem);
+                    showDownloadableListDialog(type, spinner, defaultItem, filter);
                     break;
                 case FILE:
-                    openFileForInstall((MainActivity)context, type, spinner, defaultItem);
+                    openFileForInstall((MainActivity)context, type, spinner, defaultItem, filter);
                     break;
                 case BOTH:
                     PopupMenu popupMenu = new PopupMenu(context, v);
@@ -392,10 +397,10 @@ public abstract class GeneralComponents {
                     popupMenu.setOnMenuItemClickListener((menuItem) -> {
                         int itemId = menuItem.getItemId();
                         if (itemId == R.id.menu_item_open_file) {
-                            openFileForInstall((MainActivity)context, type, spinner, defaultItem);
+                            openFileForInstall((MainActivity)context, type, spinner, defaultItem, filter);
                         }
                         else if (itemId == R.id.menu_item_download_file) {
-                            showDownloadableListDialog(type, spinner, defaultItem);
+                            showDownloadableListDialog(type, spinner, defaultItem, filter);
                         }
                         return true;
                     });
@@ -405,9 +410,12 @@ public abstract class GeneralComponents {
         });
 
         toolbox.findViewWithTag("remove").setOnClickListener((v) -> {
-            String identifier = spinner.getSelectedItem().toString();
+            Object selected = spinner.getSelectedItem();
+            if (selected == null) return;
+            String identifier = selected.toString();
 
-            if (isBuiltinComponent(type, identifier)) {
+            if (isBuiltinComponent(type, identifier) ||
+                (type == Type.ADRENOTOOLS_DRIVER && PanvkDriver.isSeededBundledDriver(context, identifier))) {
                 AppUtils.showToast(context, R.string.you_cannot_remove_this_component_version);
                 return;
             }
@@ -416,17 +424,22 @@ public abstract class GeneralComponents {
             if (source.exists()) {
                 ContentDialog.confirm(context, R.string.do_you_want_to_remove_this_component_version, () -> {
                     FileUtils.delete(source);
-                    loadSpinner(type, spinner, selectedItem, defaultItem);
+                    loadSpinner(type, spinner, null, defaultItem, filter);
                 });
             }
         });
 
-        loadSpinner(type, spinner, selectedItem, defaultItem);
+        loadSpinner(type, spinner, selectedItem, defaultItem, filter);
     }
 
-    private static void loadSpinner(Type type, Spinner spinner, String selectedItem, String defaultItem) {
+    public static void loadSpinner(Type type, Spinner spinner, String selectedItem, String defaultItem) {
+        loadSpinner(type, spinner, selectedItem, defaultItem, null);
+    }
+
+    public static void loadSpinner(Type type, Spinner spinner, String selectedItem, String defaultItem, Predicate<String> filter) {
         ArrayList<String> items = getBuiltinComponentNames(type);
         items.addAll(getInstalledComponentNames(type, spinner.getContext()));
+        if (filter != null) items.removeIf(item -> !filter.test(item));
 
         if (type.isVersioned()) {
             items.sort((o1, o2) -> Integer.compare(GPUHelper.vkMakeVersion(o1), GPUHelper.vkMakeVersion(o2)));
@@ -435,7 +448,7 @@ public abstract class GeneralComponents {
         spinner.setAdapter(new ArrayAdapter<>(spinner.getContext(), android.R.layout.simple_spinner_dropdown_item, items));
 
         if (selectedItem == null || selectedItem.isEmpty() || !AppUtils.setSpinnerSelectionFromValue(spinner, selectedItem)) {
-            AppUtils.setSpinnerSelectionFromValue(spinner, defaultItem);
+            AppUtils.setSpinnerSelectionFromValue(spinner, defaultItem != null ? defaultItem : "");
         }
     }
 }

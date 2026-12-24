@@ -24,9 +24,20 @@ void vt_handle_vkCreateInstance(VkContext* context) {
                      extraExtensions, ARRAY_SIZE(extraExtensions),
                      skipExtensions, ARRAY_SIZE(skipExtensions));
 
-    VkInstance instance;
-    VkResult result = vulkanWrapper.vkCreateInstance(&createInfo, NULL, &instance);
-    if (result == VK_SUCCESS) initVulkanInstance(context, instance, createInfo.pApplicationInfo);
+    VkInstance instance = VK_NULL_HANDLE;
+    VkResult result;
+    if (!vulkanWrapper.vkCreateInstance) {
+        // The host Vulkan library failed to load or exposed no entrypoints
+        // (checked by initVulkanWrapper); fail the request instead of calling
+        // a NULL pointer and taking the XServer down with it.
+        println("vortek: vkCreateInstance unavailable (no host Vulkan library)");
+        result = VK_ERROR_INITIALIZATION_FAILED;
+    }
+    else {
+        result = vulkanWrapper.vkCreateInstance(&createInfo, NULL, &instance);
+        if (result == VK_SUCCESS) initVulkanInstance(context, instance, createInfo.pApplicationInfo);
+        else println("vortek: vkCreateInstance failed result=%d", result);
+    }
 
     VT_SERIALIZE_CMD(VkInstance, instance);
     vt_send(context->clientRing, result, outputBuffer, bufferSize);
@@ -54,7 +65,9 @@ void vt_handle_vkEnumeratePhysicalDevices(VkContext* context) {
     VkInstance instance = VkObject_fromId(instanceId);
 
     VkPhysicalDevice* physicalDevices = physicalDeviceCount > 0 ? calloc(physicalDeviceCount, sizeof(VkPhysicalDevice)) : NULL;
-    VkResult result = vulkanWrapper.vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, physicalDevices);
+    VkResult result = vulkanWrapper.vkEnumeratePhysicalDevices
+        ? vulkanWrapper.vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, physicalDevices)
+        : VK_ERROR_INITIALIZATION_FAILED;
 
     VT_SERIALIZE_CMD(vkEnumeratePhysicalDevices, VK_NULL_HANDLE, &physicalDeviceCount, physicalDevices);
     vt_send(context->clientRing, result, outputBuffer, bufferSize);
@@ -164,9 +177,31 @@ void vt_handle_vkCreateDevice(VkContext* context) {
                      extraExtensions, ARRAY_SIZE(extraExtensions),
                      globalImplementedDeviceExtensions, ARRAY_SIZE(globalImplementedDeviceExtensions));
 
-    VkDevice device;
-    VkResult result = vulkanWrapper.vkCreateDevice(physicalDevice, &createInfo, NULL, &device);
-    if (result == VK_SUCCESS) initVulkanDevice(context, physicalDevice, device);
+    VkDevice device = VK_NULL_HANDLE;
+    VkResult result;
+    if (!vulkanWrapper.vkCreateDevice) {
+        println("vortek: vkCreateDevice unavailable");
+        result = VK_ERROR_INITIALIZATION_FAILED;
+    }
+    else {
+        result = vulkanWrapper.vkCreateDevice(physicalDevice, &createInfo, NULL, &device);
+    }
+    println("vortek: vkCreateDevice result=%d extensions=%u", result, createInfo.enabledExtensionCount);
+    if (result != VK_SUCCESS) {
+        for (uint32_t i = 0; i < createInfo.enabledExtensionCount; i++) {
+            println("vortek:   requested device extension: %s", createInfo.ppEnabledExtensionNames[i]);
+        }
+    }
+    else if (!initVulkanDevice(context, physicalDevice, device)) {
+        // The driver created a device but did not expose its dispatch table.
+        // Tear it down through the instance resolver (vkGetDeviceProcAddr is
+        // exactly what is missing) and report failure to the guest rather than
+        // crash on the first NULL device entrypoint and kill the XServer.
+        PFN_vkDestroyDevice destroyDevice = (PFN_vkDestroyDevice)
+            findVulkanInstanceFunc(&vulkanWrapper, vulkanWrapper.instance, "vkDestroyDevice");
+        if (destroyDevice) destroyDevice(device, NULL);
+        result = VK_ERROR_INITIALIZATION_FAILED;
+    }
 
     VT_SERIALIZE_CMD(VkDevice, device);
     vt_send(context->clientRing, result, outputBuffer, bufferSize);
@@ -195,10 +230,20 @@ void vt_handle_vkEnumerateInstanceExtensionProperties(VkContext* context) {
     vt_unserialize_vkEnumerateInstanceExtensionProperties(NULL, &propertyCount, NULL, context->inputBuffer, &context->memoryPool);
     VkResult result;
 
-    uint32_t exposedExtensionCount;
+    if (!vulkanWrapper.vkEnumerateInstanceExtensionProperties) {
+        uint32_t zeroCount = 0;
+        VT_SERIALIZE_CMD(vkEnumerateInstanceExtensionProperties, NULL, &zeroCount, NULL);
+        vt_send(context->clientRing, VK_ERROR_INITIALIZATION_FAILED, outputBuffer, bufferSize);
+        return;
+    }
+
+    uint32_t exposedExtensionCount = 0;
     result = vulkanWrapper.vkEnumerateInstanceExtensionProperties(NULL, &exposedExtensionCount, NULL);
 
-    VkExtensionProperties* exposedExtensions = mp_alloc(&context->memoryPool, propertyCount * sizeof(VkExtensionProperties));
+    // The second call writes exposedExtensionCount entries; sizing the buffer
+    // with the client's propertyCount (0 on the count-only query) let the host
+    // driver write past the pool allocation.
+    VkExtensionProperties* exposedExtensions = mp_alloc(&context->memoryPool, exposedExtensionCount * sizeof(VkExtensionProperties));
     result = vulkanWrapper.vkEnumerateInstanceExtensionProperties(NULL, &exposedExtensionCount, exposedExtensions);
 
     const char* extraExtensions[] = {"VK_KHR_surface", "VK_KHR_xlib_surface"};
@@ -257,6 +302,14 @@ void vt_handle_vkQueueSubmit(VkContext* context) {
     VkSubmitInfo submits[submitCount];
     vt_unserialize_vkQueueSubmit(VK_NULL_HANDLE, NULL, submits, VK_NULL_HANDLE, context->inputBuffer, &context->memoryPool);
 
+    if (context->driverID == VK_DRIVER_ID_MESA_PANVK && submitCount > 0 && submitCount <= 8) {
+        for (uint32_t i = 0; i < submitCount; i++) {
+            submits[i].waitSemaphoreCount = 0;
+            submits[i].pWaitSemaphores = NULL;
+            submits[i].pWaitDstStageMask = NULL;
+        }
+    }
+
     bool clientWaiting = RingBuffer_hasStatus(context->clientRing, RING_STATUS_WAIT);
     if (context->textureDecoder) {
         TextureDecoder_decodeAll(context->textureDecoder);
@@ -264,7 +317,6 @@ void vt_handle_vkQueueSubmit(VkContext* context) {
     }
 
     VkResult result = vulkanWrapper.vkQueueSubmit(queue, submitCount, submits, fence);
-    if (result == VK_ERROR_DEVICE_LOST) context->status = result;
 
     if (clientWaiting) vt_send(context->clientRing, result, NULL, 0);
 }
@@ -319,8 +371,11 @@ void vt_handle_vkMapMemory(VkContext* context) {
     vt_unserialize_VkDeviceMemory((VkDeviceMemory)&memoryId, context->inputBuffer, &context->memoryPool);
     ResourceMemory* resourceMemory = VkObject_fromId(memoryId);
 
-    VkResult result = resourceMemory->fd != -1 ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED;
-    send_fds(context->clientFd, &resourceMemory->fd, 1, &result, sizeof(VkResult));
+    VkResult result = (resourceMemory && resourceMemory->fd != -1) ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED;
+    // The client always waits for this reply, so on failure send the error code
+    // without any fd rather than dereferencing a missing ResourceMemory.
+    if (result == VK_SUCCESS) send_fds(context->clientFd, &resourceMemory->fd, 1, &result, sizeof(VkResult));
+    else send_fds(context->clientFd, NULL, 0, &result, sizeof(VkResult));
 }
 
 void vt_handle_vkUnmapMemory(VkContext* context) {
@@ -747,12 +802,17 @@ void vt_handle_vkCreateImage(VkContext* context) {
 
     VkImage image;
     VkResult result;
+    VkFormat sourceFormat = createInfo.format;
     if (context->textureDecoder && TextureDecoder_isFormatSupported(context->textureDecoder, createInfo.format)) {
         result = TextureDecoder_createImage(context->textureDecoder, &createInfo, &image);
         if (result == VK_SUCCESS) RingBuffer_setStatus(context->clientRing, RING_STATUS_WAIT);
     }
     else result = vulkanWrapper.vkCreateImage(device, &createInfo, NULL, &image);
 
+    if (result != VK_SUCCESS) {
+        println("vortek: vkCreateImage failed format=%d extent=%ux%u usage=0x%x result=%d",
+                sourceFormat, createInfo.extent.width, createInfo.extent.height, createInfo.usage, result);
+    }
     VT_SERIALIZE_CMD(VkImage, image);
     vt_send(context->clientRing, result, outputBuffer, bufferSize);
 }
@@ -1953,8 +2013,16 @@ void vt_handle_vkGetPhysicalDeviceSurfaceFormatsKHR(VkContext* context) {
 
     vt_unserialize_vkGetPhysicalDeviceSurfaceFormatsKHR((VkPhysicalDevice)&physicalDeviceId, NULL, &surfaceFormatCount, NULL, context->inputBuffer, &context->memoryPool);
 
-    VkSurfaceFormatKHR* surfaceFormats = surfaceFormatCount > 0 ? getSurfaceFormats(&surfaceFormatCount) : NULL;
-    if (surfaceFormatCount == 0) getSurfaceFormats(&surfaceFormatCount);
+    bool preferRgbaOnly = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY
+        || context->driverID == VK_DRIVER_ID_MESA_PANVK;
+    VkSurfaceFormatKHR* surfaceFormats = NULL;
+    if (surfaceFormatCount > 0) {
+        surfaceFormats = getSurfaceFormats(&surfaceFormatCount, preferRgbaOnly);
+    }
+    else {
+        VkSurfaceFormatKHR* tmp = getSurfaceFormats(&surfaceFormatCount, preferRgbaOnly);
+        MEMFREE(tmp);
+    }
 
     VT_SERIALIZE_CMD(vkGetPhysicalDeviceSurfaceFormatsKHR, VK_NULL_HANDLE, NULL, &surfaceFormatCount, surfaceFormats);
     vt_send(context->clientRing, VK_SUCCESS, outputBuffer, bufferSize);
@@ -1992,8 +2060,15 @@ void vt_handle_vkCreateSwapchainKHR(VkContext* context) {
     RingBuffer_unsetStatus(context->clientRing, SWAPCHAIN_STATUS_SUBOPTIMAL);
 
     XWindowSwapchain* swapchain = NULL;
-    if (createInfo.imageExtent.width == windowSize[0] && createInfo.imageExtent.height == windowSize[1]) {
-        swapchain = XWindowSwapchain_create(device, context->graphicsQueueIndex, &createInfo, &context->jmethods, windowId);
+    if (windowSize[0] > 0 && windowSize[1] > 0) {
+        // DXVK can ask for a swapchain extent that differs from the X window
+        // by the title bar height (windowed) or during a fullscreen
+        // transition. The images are backed by the window AHB, so accept the
+        // request as long as the window exists; XWindowSwapchain_create
+        // resizes the X window to the requested extent, and a later real
+        // resize is detected in XWindowSwapchain_acquireNextImage.
+        swapchain = XWindowSwapchain_create(device, &vulkanWrapper, context->graphicsQueueIndex, &createInfo, &context->jmethods, windowId,
+                                            context->driverID == VK_DRIVER_ID_MESA_PANVK);
         if (!swapchain) result = VK_ERROR_INITIALIZATION_FAILED;
     }
     else result = VK_ERROR_SURFACE_LOST_KHR;
@@ -2021,15 +2096,15 @@ void vt_handle_vkGetSwapchainImagesKHR(VkContext* context) {
     vt_unserialize_vkGetSwapchainImagesKHR((VkDevice)&deviceId, (VkSwapchainKHR)&swapchainId, &swapchainImageCount, NULL, context->inputBuffer, &context->memoryPool);
     VkDevice device = VkObject_fromId(deviceId);
     XWindowSwapchain* swapchain = VkObject_fromId(swapchainId);
-    if (swapchainImageCount > 0) swapchainImageCount = MIN(swapchainImageCount, swapchain->imageCount);
+    if (swapchain && swapchainImageCount > 0) swapchainImageCount = MIN(swapchainImageCount, swapchain->imageCount);
 
-    VkImage* swapchainImages = swapchainImageCount > 0 ? calloc(swapchain->imageCount, sizeof(XWindowSwapchain)) : NULL;
+    VkImage* swapchainImages = swapchain && swapchainImageCount > 0 ? calloc(swapchain->imageCount, sizeof(VkImage)) : NULL;
     if (swapchainImages) {
         for (int i = 0; i < swapchain->imageCount; i++) {
             swapchainImages[i] = swapchain->images[i].image;
         }
     }
-    else swapchainImageCount = swapchain->imageCount;
+    else swapchainImageCount = swapchain ? swapchain->imageCount : 0;
 
     VT_SERIALIZE_CMD(vkGetSwapchainImagesKHR, NULL, VK_NULL_HANDLE, &swapchainImageCount, swapchainImages);
     vt_send(context->clientRing, VK_SUCCESS, outputBuffer, bufferSize);
@@ -3400,8 +3475,14 @@ void vt_handle_vkQueueSubmit2(VkContext* context) {
     VkSubmitInfo2 submits[submitCount];
     vt_unserialize_vkQueueSubmit2(VK_NULL_HANDLE, NULL, submits, VK_NULL_HANDLE, context->inputBuffer, &context->memoryPool);
 
+    if (context->driverID == VK_DRIVER_ID_MESA_PANVK && submitCount > 0 && submitCount <= 8) {
+        for (uint32_t i = 0; i < submitCount; i++) {
+            submits[i].waitSemaphoreInfoCount = 0;
+            submits[i].pWaitSemaphoreInfos = NULL;
+        }
+    }
+
     VkResult result = vulkanWrapper.vkQueueSubmit2(queue, submitCount, submits, fence);
-    if (result == VK_ERROR_DEVICE_LOST) context->status = result;
 
     if (clientWaiting) vt_send(context->clientRing, result, NULL, 0);
 }

@@ -49,7 +49,8 @@ public class DXWrapperPicker {
             taggedSelectionBox.setOnButtonClickListener(() -> {
                 String dxwrapper = StringUtils.parseIdentifier(taggedSelectionBox.getSelectedItem());
                 String graphicsDriver = GraphicsDrivers.parseIdentifiers(graphicsDriverPicker.getGraphicsDriver())[0];
-                showDXWrapperConfigDialog(dxwrapper, graphicsDriver, taggedSelectionBox);
+                String graphicsDriverConfig = graphicsDriverPicker.getGraphicsDriverConfig();
+                showDXWrapperConfigDialog(dxwrapper, graphicsDriver, graphicsDriverConfig, taggedSelectionBox);
             });
             container.addView(taggedSelectionBox);
         }
@@ -70,10 +71,10 @@ public class DXWrapperPicker {
         return dxwrapperConfig.toString();
     }
 
-    private static void showDXWrapperConfigDialog(String dxwrapper, String graphicsDriver, View anchor) {
+    private static void showDXWrapperConfigDialog(String dxwrapper, String graphicsDriver, String graphicsDriverConfig, View anchor) {
         switch (dxwrapper) {
             case DXWrappers.DXVK:
-                (new DXVKConfigDialog(graphicsDriver, anchor)).show();
+                (new DXVKConfigDialog(graphicsDriver, graphicsDriverConfig, anchor)).show();
                 break;
             case DXWrappers.VKD3D:
                 (new VKD3DConfigDialog(anchor)).show();

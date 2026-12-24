@@ -16,6 +16,8 @@ static VkBool32 debugReportCallback(VkDebugReportFlagsEXT flags, VkDebugReportOb
 #endif
 
 static bool isExternalMemoryHandleTypeSupported(VkPhysicalDevice physicalDevice, VkExternalMemoryHandleTypeFlagBits handleType) {
+    if (!vulkanWrapper.vkGetPhysicalDeviceExternalBufferProperties) return false;
+
     VkPhysicalDeviceExternalBufferInfo bufferInfo = {0};
     bufferInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
     bufferInfo.handleType = handleType;
@@ -29,13 +31,34 @@ static bool isExternalMemoryHandleTypeSupported(VkPhysicalDevice physicalDevice,
            (memoryProperties->compatibleHandleTypes & handleType) != 0;
 }
 
+static void appendDisabledDeviceExtensions(VkContext* context, const char* const* extensions, int count) {
+    if (!context->disabledDeviceExtensions) context->disabledDeviceExtensions = calloc(1, sizeof(ArrayList));
+    for (int i = 0; i < count; i++) {
+        bool found = false;
+        for (int j = 0; j < context->disabledDeviceExtensions->size; j++) {
+            if (strcmp((char*)context->disabledDeviceExtensions->elements[j], extensions[i]) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) ArrayList_add(context->disabledDeviceExtensions, strdup(extensions[i]));
+    }
+}
+
 static void setupExposedDeviceExtensions(VkContext* context) {
 #define COMMON_DISABLED_EXTENSIONS "VK_EXT_hdr_metadata", "VK_EXT_swapchain_maintenance1", "VK_EXT_graphics_pipeline_library"
     ArrayList_free(context->disabledDeviceExtensions, true);
     context->disabledDeviceExtensions = NULL;
 
     if (context->engineID == VK_ENGINE_ID_DXVK) {
-        bool isMaliDevice = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY;
+        // PanVK-on-kbase mods (e.g. FristOneRR Panvk-Mali-G57) report
+        // VK_DRIVER_ID_MESA_PANVK, not ARM_PROPRIETARY, but they drive the
+        // same Mali hardware quirks. Treat them as Mali so DXVK 1.x gets the
+        // same conservative extension mask as the proprietary Mali driver
+        // (hiding ext_dynamic_state the mod may not fully support is
+        // harmless; exposing it when unsupported crashes pipelines).
+        bool isMaliDevice = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY
+            || context->driverID == VK_DRIVER_ID_MESA_PANVK;
         bool isXclipseDevice = context->driverID == VK_DRIVER_ID_SAMSUNG_PROPRIETARY;
         bool isAdrenoDevice = context->driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
         if ((isMaliDevice || isXclipseDevice) && context->engineVersion < MAKE_ENGINE_VERSION(2, 0, 0)) {
@@ -57,6 +80,26 @@ static void setupExposedDeviceExtensions(VkContext* context) {
         ArrayList_free(context->exposedDeviceExtensions, true);
         context->exposedDeviceExtensions = ArrayList_fromStrings(globalExposedDeviceExtensions, ARRAY_SIZE(globalExposedDeviceExtensions));
     }
+
+    if (context->driverID == VK_DRIVER_ID_MESA_PANVK && !context->fristonerrWrapper) {
+        // Parity with FristOneRR-Wrapper 3.0, which is the only wrapper the
+        // FristOneRR PanVK driver is validated against. The wrapper exposes
+        // KHR_dynamic_rendering/present_id/present_wait as false and filters
+        // the WSI-only extensions below; Vortek's AHardwareBuffer transport
+        // likewise implements none of them. Keep this applied for every
+        // engine (not just DXVK) so no guest can select an unimplemented path.
+        const char* disabledDeviceExtensions[] = {
+            "VK_KHR_dynamic_rendering",
+            "VK_KHR_present_id",
+            "VK_KHR_present_wait",
+            "VK_EXT_hdr_metadata",
+            "VK_GOOGLE_display_timing",
+            "VK_KHR_shared_presentable_image",
+            "VK_EXT_image_compression_control_swapchain",
+            "VK_EXT_swapchain_maintenance1"
+        };
+        appendDisabledDeviceExtensions(context, disabledDeviceExtensions, ARRAY_SIZE(disabledDeviceExtensions));
+    }
 #undef COMMON_DISABLED_EXTENSIONS
 }
 
@@ -65,13 +108,24 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
 
     loadVulkanInstanceFuncs(&vulkanWrapper, instance);
 
+    if (!vulkanWrapper.vkEnumeratePhysicalDevices) {
+        println("vortek: vkEnumeratePhysicalDevices unavailable; instance unusable");
+        return;
+    }
+
     uint32_t physicalDeviceCount = 1;
     result = vulkanWrapper.vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, NULL);
-    if (result != VK_SUCCESS) return;
+    if (result != VK_SUCCESS) {
+        println("vortek: vkEnumeratePhysicalDevices failed result=%d", result);
+        return;
+    }
 
     VkPhysicalDevice physicalDevices[physicalDeviceCount];
     result = vulkanWrapper.vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, physicalDevices);
-    if (result != VK_SUCCESS || physicalDeviceCount == 0) return;
+    if (result != VK_SUCCESS || physicalDeviceCount == 0) {
+        println("vortek: no physical devices (result=%d count=%u)", result, physicalDeviceCount);
+        return;
+    }
 
     if (deviceMemoryInfo.memoryTypeCount == 0) {
         VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -86,6 +140,11 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
         deviceMemoryInfo.maxAllocationSize = maxHeapSize * 2 / 3;
     }
 
+    if (!vulkanWrapper.vkGetPhysicalDeviceProperties2) {
+        println("vortek: vkGetPhysicalDeviceProperties2 unavailable; instance unusable");
+        return;
+    }
+
     VkPhysicalDeviceDriverProperties driverProperties = {0};
     driverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
     VkPhysicalDeviceProperties2 properties2 = {0};
@@ -93,6 +152,24 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
     properties2.pNext = &driverProperties;
     vulkanWrapper.vkGetPhysicalDeviceProperties2(physicalDevices[0], &properties2);
     context->driverID = driverProperties.driverID;
+    // FristOneRR PanVK (3.x and 4.x) maps exported host-visible memory
+    // cached; cross-core CPU writes are invisible to the GPU, which shows
+    // up as intermittent garbled text/geometry buffers in DXVK. Upstream
+    // Mesa PanVK's export is coherent and needs no workaround.
+    context->forceCoherentHostMemory =
+        strstr(driverProperties.driverInfo, "FristOne") != NULL ||
+        strstr(driverProperties.driverName, "FristOne") != NULL;
+
+    // Definitive runtime signal for custom-driver diagnosis (logcat tag
+    // System.out): 9=ARM proprietary (system Mali), 20=MESA_PANVK (e.g.
+    // FristOneRR mod loaded), 8=Qualcomm proprietary (system Adreno).
+    // NOTE: hook_impl falls back to the system driver per-dlopen if the
+    // custom .so fails to load, so "custom requested" in main.c plus
+    // driverID=9 here means the PanVK .so failed to load -- check the
+    // hook_impl log lines for the dlerror.
+    println("vortek: underlying driver driverID=%d device=%s driver=%s info=%s",
+        (int)driverProperties.driverID, properties2.properties.deviceName,
+        driverProperties.driverName, driverProperties.driverInfo);
 
     context->hasExternalMemoryFd = isExternalMemoryHandleTypeSupported(physicalDevices[0], VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
     context->hasExternalMemoryDMABuf = isExternalMemoryHandleTypeSupported(physicalDevices[0], VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
@@ -126,8 +203,19 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
 #endif
 }
 
-void initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDevice device) {
+bool initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDevice device) {
+    if (!vulkanWrapper.vkGetDeviceProcAddr) {
+        println("vortek: vkGetDeviceProcAddr unavailable; refusing to use device");
+        return false;
+    }
+
     loadVulkanDeviceFuncs(&vulkanWrapper, device);
+
+    if (!vulkanWrapper.vkGetPhysicalDeviceQueueFamilyProperties || !vulkanWrapper.vkGetPhysicalDeviceFeatures ||
+        !vulkanWrapper.vkGetDeviceQueue) {
+        println("vortek: core device entrypoints unavailable; refusing to use device");
+        return false;
+    }
 
     uint32_t queueFamilyCount = 0;
     vulkanWrapper.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, NULL);
@@ -146,17 +234,26 @@ void initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDev
     VkPhysicalDeviceFeatures supportedFeatures = {0};
     vulkanWrapper.vkGetPhysicalDeviceFeatures(physicalDevice, &supportedFeatures);
 
-    if (!context->textureDecoder) context->textureDecoder = TextureDecoder_create(context, physicalDevice, device, &supportedFeatures);
+    // The FristOneRR wrapper converts BC images to ASTC/S3TC itself; keeping
+    // Vortek's decoder active would intercept those images before the wrapper
+    // sees them and run a second, redundant conversion.
+    if (!context->fristonerrWrapper && !context->textureDecoder) context->textureDecoder = TextureDecoder_create(context, physicalDevice, device, &supportedFeatures);
     if (!context->shaderInspector) context->shaderInspector = ShaderInspector_create(context, physicalDevice, &supportedFeatures);
     if (context->textureDecoder) context->textureDecoder->threadPool = context->threadPool;
+    return true;
 }
 
+// Returns MEMORY_TYPE_INDEX_INVALID when nothing matches. Silently returning 0 used
+// to hand DEVICE_LOCAL memory to vkMapMemory on drivers whose memory type 0 is not
+// host visible (Mali), producing an unmapped pointer and a SIGSEGV in the BC
+// decode workers.
 uint32_t getMemoryTypeIndex(uint32_t typeBits, VkFlags properties) {
+    if (deviceMemoryInfo.memoryTypeCount == 0) return MEMORY_TYPE_INDEX_INVALID;
     for (uint32_t i = 0; i < deviceMemoryInfo.memoryTypeCount; i++) {
         if ((typeBits & 1) && (deviceMemoryInfo.memoryTypes[i].propertyFlags & properties)) return i;
         typeBits >>= 1;
     }
-    return 0;
+    return MEMORY_TYPE_INDEX_INVALID;
 }
 
 uint32_t getMemoryPropertyFlags(uint32_t memoryTypeIndex) {

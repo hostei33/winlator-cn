@@ -623,4 +623,22 @@
     <string name="external_launch_mount_conflict">Only one extra directory can be mounted per launch, or the requested drive letter conflicts</string>
     <string name="async_pipeline_creation">Async pipeline creation</string>
     <string name="file_location">File Location</string>
+
+    <string name="vortek_driver">Vortek Driver</string>
+    <string name="panvk_driver_hint">The bundled Mesa PanVK 26.3 (upstream Mesa with kbase) is offered for Mali GPUs the FristOneRR package does not cover, including the newer CSF models. Mali GPUs listed by FristOneRR (e.g. Mali-G57) use the bundled FristOneRR 4.0.1 package. Termux-built packages such as 2.0-rc1 need libz.so.1/libzstd.so.1 and cannot load in this app.</string>
+    <string name="panvk_driver_unloadable">PanVK driver %1$s cannot load on this build (missing: %2$s). Select a different PanVK driver. Starting without PanVK.</string>
+    <string name="panvk_driver_auto_switched">PanVK driver %1$s cannot load (missing: %2$s). Using %3$s instead.</string>
+    <string name="panvk_driver_library_missing">PanVK driver %1$s has no Vulkan library; reinstall a complete driver package.</string>
+    <string name="panvk_driver_none">No loadable PanVK driver is installed. Reinstall the app or import a PanVK driver package.</string>
+    <string name="panvk_driver_status_unloadable">Cannot load this driver: missing %1$s</string>
+    <string name="panvk_fristonerr_wrapper">FristOneRR wrapper</string>
+    <string name="panvk_fristonerr_wrapper_hint">Loads the selected PanVK driver through the FristOneRR Mesa wrapper (BC to ASTC, DXVK 1.x feature fakes) instead of Vortek’s built-in PanVK handling.</string>
+    <string name="panvk_heap_mb">GPU Heap (PANVK_HEAP_MB)</string>
+    <string name="panvk_tiler_heap_mb">Tiler Heap (PANVK_TILER_HEAP_MB)</string>
+    <string name="panvk_poly_heap_mb">Polygon Heap (PANVK_POLY_HEAP_MB)</string>
+    <string name="panvk_auto_default">Auto (driver default)</string>
+    <string name="panvk_stencil_late">Stencil Late (fixes black triangles; may darken or slow rendering)</string>
+    <string name="panvk_trace">Driver Trace (prints PanVK debug output)</string>
+    <string name="panvk_atom_stride">Exynos Atom Stride (PANVK_ATOM_STRIDE=56)</string>
+    <string name="panvk_atom_stride_hint">Required on Samsung devices with Exynos 2100/1380 (Mali-G78/G68) to fix black screens. Leave off for other GPUs.</string>
 </resources>

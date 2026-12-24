@@ -178,4 +178,33 @@
         <item>mailbox</item>
         <item>fifo</item>
     </string-array>
+    <string-array name="panvk_heap_mb_entries">
+        <item>@string/panvk_auto_default</item>
+        <item>512 MB</item>
+        <item>1024 MB</item>
+        <item>1536 MB</item>
+        <item>2048 MB</item>
+        <item>3072 MB</item>
+        <item>4096 MB</item>
+        <item>6144 MB</item>
+        <item>8192 MB</item>
+    </string-array>
+    <string-array name="panvk_tiler_heap_mb_entries">
+        <item>@string/panvk_auto_default</item>
+        <item>128 MB</item>
+        <item>256 MB</item>
+        <item>512 MB</item>
+        <item>1024 MB</item>
+        <item>2048 MB</item>
+    </string-array>
+    <string-array name="panvk_poly_heap_mb_entries">
+        <item>@string/panvk_auto_default</item>
+        <item>8 MB</item>
+        <item>16 MB</item>
+        <item>32 MB</item>
+        <item>64 MB</item>
+        <item>128 MB</item>
+        <item>256 MB</item>
+        <item>512 MB</item>
+    </string-array>
 </resources>

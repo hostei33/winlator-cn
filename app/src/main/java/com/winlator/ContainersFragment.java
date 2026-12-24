@@ -38,6 +38,7 @@ import com.winlator.container.ContainerManager;
 import com.winlator.container.Shortcut;
 import com.winlator.contentdialog.ContentDialog;
 import com.winlator.contentdialog.StorageInfoDialog;
+import com.winlator.contentdialog.VortekConfigDialog;
 import com.winlator.container.DXWrappers;
 import com.winlator.container.GraphicsDrivers;
 import com.winlator.core.AppUtils;
@@ -241,8 +242,8 @@ public class ContainersFragment extends Fragment {
         // Turnip:graphicsDriverConfig 的 KeyValueSet
         addComponentRefsFromGraphicsDriver(components, container.getGraphicsDriver(), container.getGraphicsDriverConfig());
 
-        // Vortek:非内置 Adrenotools 驱动(目录组件)
-        addComponentRefsFromVortek(components, container.getGraphicsDriver(), container.getGraphicsDriverConfig());
+        // Vortek:非内置 Adrenotools/PanVK 驱动(目录组件)
+        addComponentRefsFromVortek(context, components, container.getGraphicsDriver(), container.getGraphicsDriverConfig());
 
         // 快捷方式可能覆盖容器配置(.desktop 文件 [Extra Data] 段)
         File shortcutsDir = new File(container.getUserDir(), "Desktop");
@@ -268,7 +269,7 @@ public class ContainersFragment extends Fragment {
                     String effectiveGraphicsDriver = graphicsDriver != null && !graphicsDriver.isEmpty() ? graphicsDriver : container.getGraphicsDriver();
                     String effectiveGraphicsDriverConfig = graphicsDriverConfig != null && !graphicsDriverConfig.isEmpty() ? graphicsDriverConfig : container.getGraphicsDriverConfig();
                     addComponentRefsFromGraphicsDriver(components, effectiveGraphicsDriver, effectiveGraphicsDriverConfig);
-                    addComponentRefsFromVortek(components, effectiveGraphicsDriver, effectiveGraphicsDriverConfig);
+                    addComponentRefsFromVortek(context, components, effectiveGraphicsDriver, effectiveGraphicsDriverConfig);
                 }
             }
         }
@@ -334,14 +335,21 @@ public class ContainersFragment extends Fragment {
         if (configs.length > 0) addComponentRef(components, "turnip", configs[0].get("version"));
     }
 
-    // 从 graphicsDriverConfig 提取非内置 Adrenotools 驱动(vortek 使用)
-    private void addComponentRefsFromVortek(java.util.Map<String, java.util.LinkedHashSet<String>> components, String graphicsDriver, String graphicsDriverConfig) {
+    // 从 graphicsDriverConfig 提取非内置 Adrenotools/PanVK 驱动(vortek 使用)
+    private void addComponentRefsFromVortek(Context context, java.util.Map<String, java.util.LinkedHashSet<String>> components, String graphicsDriver, String graphicsDriverConfig) {
         if (graphicsDriverConfig == null || graphicsDriverConfig.isEmpty()) return;
         KeyValueSet[] configs = GraphicsDrivers.parseConfigs(graphicsDriver, graphicsDriverConfig);
         if (configs.length == 0) return;
-        String adrenotoolsDriver = configs[0].get("adrenotoolsDriver");
-        if (adrenotoolsDriver != null && !adrenotoolsDriver.isEmpty() && !adrenotoolsDriver.equals("System")) {
-            addComponentRef(components, "adrenotools_driver", adrenotoolsDriver);
+        String mode = VortekConfigDialog.resolveDriverMode(context, configs[0]);
+        String driverName = null;
+        if (VortekConfigDialog.DRIVER_PANVK.equals(mode)) {
+            driverName = VortekConfigDialog.getPanvkDriverName(context, configs[0]);
+        }
+        else if (VortekConfigDialog.DRIVER_ADRENOTOOLS.equals(mode)) {
+            driverName = configs[0].get("adrenotoolsDriver");
+        }
+        if (driverName != null && !driverName.isEmpty() && !driverName.equals("System")) {
+            addComponentRef(components, "adrenotools_driver", driverName);
         }
     }
 

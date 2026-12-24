@@ -6,6 +6,7 @@ import android.widget.Spinner;
 
 import com.winlator.R;
 import com.winlator.container.DXWrappers;
+import com.winlator.container.GraphicsDrivers;
 import com.winlator.core.AppUtils;
 import com.winlator.core.DefaultVersion;
 import com.winlator.core.EnvVars;
@@ -20,6 +21,10 @@ import java.io.File;
 
 public class DXVKConfigDialog extends ContentDialog {
     public DXVKConfigDialog(String graphicsDriver, final View anchor) {
+        this(graphicsDriver, "", anchor);
+    }
+
+    public DXVKConfigDialog(String graphicsDriver, String graphicsDriverConfig, final View anchor) {
         super(anchor.getContext(), R.layout.dxvk_config_dialog);
         setIcon(R.drawable.icon_display_settings);
         Context context = anchor.getContext();
@@ -37,7 +42,8 @@ public class DXVKConfigDialog extends ContentDialog {
         AppUtils.setSpinnerSelectionFromIdentifier(sDDrawWrapper, config.get("ddrawWrapper", DXWrappers.WINED3D));
 
         String version = config.get("version");
-        String defaultVersion = DefaultVersion.DXVK(graphicsDriver);
+        KeyValueSet vkGraphicsConfig = GraphicsDrivers.parseConfigs(graphicsDriver, graphicsDriverConfig)[0];
+        String defaultVersion = DefaultVersion.DXVK(context, graphicsDriver, vkGraphicsConfig.toString());
         GeneralComponents.initViews(GeneralComponents.Type.DXVK, findViewById(R.id.DXVKToolbox), sVersion, version, defaultVersion);
 
         GPUCardAdapter adapter = new GPUCardAdapter(context, android.R.layout.simple_spinner_dropdown_item, R.string.none);

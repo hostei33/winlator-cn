@@ -46,6 +46,7 @@ import com.winlator.contentdialog.TurnipConfigDialog;
 import com.winlator.contentdialog.VKD3DConfigDialog;
 import com.ewt45.winlator.E02_KeyInput;
 import com.winlator.contentdialog.VirGLConfigDialog;
+import com.winlator.contentdialog.VortekConfigDialog;
 import com.winlator.contentdialog.WineD3DConfigDialog;
 import com.winlator.core.AppUtils;
 import com.winlator.core.DefaultVersion;
@@ -86,6 +87,7 @@ import com.winlator.xenvironment.XEnvironment;
 import com.winlator.xenvironment.components.ALSAServerComponent;
 import com.winlator.xenvironment.components.GuestProgramLauncherComponent;
 import com.winlator.xenvironment.components.NetworkInfoUpdateComponent;
+import com.winlator.xenvironment.components.PanvkRendererComponent;
 import com.winlator.xenvironment.components.PulseAudioComponent;
 import com.winlator.xenvironment.components.SysVSharedMemoryComponent;
 import com.winlator.xenvironment.components.VirGLRendererComponent;
@@ -654,9 +656,29 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
 
         if (graphicsDriver[0].equals(GraphicsDrivers.VORTEK)) {
-            VortekRendererComponent.Options options = VortekRendererComponent.Options.fromKeyValueSet(this, graphicsDriverConfig[0]);
-            VortekRendererComponent vortekRendererComponent = new VortekRendererComponent(xServer, UnixSocketConfig.create(rootPath, UnixSocketConfig.VORTEK_SERVER_PATH), options);
-            environment.addComponent(vortekRendererComponent);
+            // PanVK now lives inside Vortek: the mode decides whether the
+            // renderer loads a PanVK package, an Adrenotools package, or the
+            // system Vulkan loader.
+            String vortekDriverMode = VortekConfigDialog.resolveDriverMode(this, graphicsDriverConfig[0]);
+            UnixSocketConfig vortekSocket = UnixSocketConfig.create(rootPath, UnixSocketConfig.VORTEK_SERVER_PATH);
+            if (vortekDriverMode.equals(VortekConfigDialog.DRIVER_PANVK)) {
+                PanvkRendererComponent.Options options = PanvkRendererComponent.Options.fromKeyValueSet(this, graphicsDriverConfig[0]);
+                if (options.loadError != null) {
+                    android.util.Log.e("PanVK", options.loadError);
+                    AppUtils.showToast(this, options.loadError);
+                }
+                else if (options.loadWarning != null) {
+                    android.util.Log.w("PanVK", options.loadWarning);
+                    AppUtils.showToast(this, options.loadWarning);
+                }
+                android.util.Log.i("PanVK", "Selected driver=" + (options.activeDriverName != null ? options.activeDriverName : "(system)")
+                    + " libvulkanPath=" + (options.libvulkanPath != null ? options.libvulkanPath : "(system)"));
+                environment.addComponent(new PanvkRendererComponent(xServer, vortekSocket, options));
+            }
+            else {
+                VortekRendererComponent.Options options = VortekRendererComponent.Options.fromKeyValueSet(this, graphicsDriverConfig[0]);
+                environment.addComponent(new VortekRendererComponent(xServer, vortekSocket, options));
+            }
         }
         if (graphicsDriver[1].equals(GraphicsDrivers.VIRGL)) {
             environment.addComponent(new VirGLRendererComponent(xServer, UnixSocketConfig.create(rootPath, UnixSocketConfig.VIRGL_SERVER_PATH)));
@@ -866,6 +888,15 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             cacheId += graphicsDriver[0]+"-"+graphicsDriverConfig[0].get("version", DefaultVersion.TURNIP);
         }
         else cacheId += graphicsDriver[0]+"-"+DefaultVersion.valueOf(graphicsDriver[0]);
+        if (graphicsDriver[0].equals(GraphicsDrivers.VORTEK)) {
+            // Keep the cache id stable for System/Adrenotools (existing
+            // containers keep their extracted guest ICD), but include the
+            // PanVK package so switching PanVK drivers re-extracts cleanly.
+            String mode = VortekConfigDialog.resolveDriverMode(this, graphicsDriverConfig[0]);
+            if (mode.equals(VortekConfigDialog.DRIVER_PANVK)) {
+                cacheId += "-panvk-"+VortekConfigDialog.getPanvkDriverName(this, graphicsDriverConfig[0]);
+            }
+        }
         cacheId += "-"+graphicsDriver[1]+"-"+DefaultVersion.valueOf(graphicsDriver[1]);
 
         String currentGraphicsDriver = preferences.getString("current_graphics_driver", "");
@@ -949,7 +980,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         if (dxwrapper.equals(DXWrappers.DXVK)) {
             DXVKConfigDialog.setEnvVars(this, dxwrapperConfig[0], envVars);
             WineD3DConfigDialog.setEnvVars(new KeyValueSet(), envVars);
-            cacheId += dxwrapper+"-"+dxwrapperConfig[0].get("version", DefaultVersion.DXVK(graphicsDriver[0]));
+            cacheId += dxwrapper+"-"+dxwrapperConfig[0].get("version", DefaultVersion.DXVK(this, graphicsDriver[0], graphicsDriverConfig[0].toString()));
         }
         else if (dxwrapper.equals(DXWrappers.WINED3D)) {
             WineD3DConfigDialog.setEnvVars(dxwrapperConfig[0], envVars);
@@ -981,7 +1012,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             final boolean[] hasD3D8DllFile = {false};
             final boolean[] hasD3D10DllFile = {false};
 
-            GeneralComponents.extractFile(GeneralComponents.Type.DXVK, this, dxwrapperConfig[0].get("version"), DefaultVersion.DXVK(graphicsDriver[0]), (destination, size) -> {
+            GeneralComponents.extractFile(GeneralComponents.Type.DXVK, this, dxwrapperConfig[0].get("version"), DefaultVersion.DXVK(this, graphicsDriver[0], graphicsDriverConfig[0].toString()), (destination, size) -> {
                 String name = destination.getName();
                 if (name.equals("d3d10.dll")) {
                     hasD3D10DllFile[0] = true;

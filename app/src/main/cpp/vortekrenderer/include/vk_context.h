@@ -13,6 +13,11 @@ typedef struct VkContext {
     short maxDeviceMemory;
     short imageCacheSize;
     ResourceMemoryType resourceMemoryType;
+    bool fristonerrWrapper;
+    // FristOneRR PanVK exports host-visible buffers through a CPU-cached
+    // mapping that is not coherent with the GPU across cores; route AUTO
+    // host-visible allocations through the coherent dma-heap path instead.
+    bool forceCoherentHostMemory;
     ArrayList* exposedDeviceExtensions;
     ArrayList* disabledDeviceExtensions;
     uint64_t totalAllocationSize;

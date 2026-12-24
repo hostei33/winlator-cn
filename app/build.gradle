@@ -36,6 +36,10 @@ android {
         checkReleaseBuilds false
     }
 
+    aaptOptions {
+        noCompress 'tzst', 'xz', 'gz', '7z', 'tar', 'zst', 'zip', 'obb', 'iso', 'img', 'bin'
+    }
+
     // 「仅编译 Java」的 CI 流程会先删掉 app/src/main/cpp，再传 -PskipNative 跳过下面这段
     // 原生构建配置。本地构建与「含 C 编译」的 CI 流程不传该属性，行为完全不变。
     if (!project.hasProperty('skipNative')) {
@@ -50,6 +54,9 @@ android {
     }
 
     packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         pickFirst 'lib/arm64-v8a/libFLAC.so'
         pickFirst 'lib/arm64-v8a/libc++_shared.so'
         pickFirst 'lib/arm64-v8a/libfluidsynth.so'

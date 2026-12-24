@@ -28,8 +28,14 @@ public class GPUImage extends Texture {
     }
 
     public GPUImage(Drawable owner, boolean cpuAccess, boolean useHALPixelFormatBGRA8888) {
+        this(owner, cpuAccess, useHALPixelFormatBGRA8888, false);
+    }
+
+    public GPUImage(Drawable owner, boolean cpuAccess, boolean useHALPixelFormatBGRA8888, boolean linear) {
         super(owner);
-        hardwareBufferPtr = createHardwareBuffer(owner.width, owner.height, cpuAccess, useHALPixelFormatBGRA8888);
+        hardwareBufferPtr = linear ?
+            createLinearHardwareBuffer(owner.width, owner.height, useHALPixelFormatBGRA8888) :
+            createHardwareBuffer(owner.width, owner.height, cpuAccess, useHALPixelFormatBGRA8888);
         if (cpuAccess && hardwareBufferPtr != 0) {
             virtualData = lockHardwareBuffer(hardwareBufferPtr);
             locked = true;
@@ -40,6 +46,12 @@ public class GPUImage extends Texture {
     public void allocateTexture(short width, short height, ByteBuffer data) {
         if (isAllocated()) return;
         super.allocateTexture(width, height, null);
+        // A previous allocation died with its GL context; release that
+        // EGLImage before binding the AHB to the new texture name.
+        if (imageKHRPtr != 0) {
+            destroyImageKHR(imageKHRPtr);
+            imageKHRPtr = 0;
+        }
         imageKHRPtr = createImageKHR(hardwareBufferPtr, textureId);
     }
 
@@ -86,10 +98,14 @@ public class GPUImage extends Texture {
     }
 
     public static GPUImage createOrObtain(XServer xServer, Drawable drawable, boolean cpuAccess, boolean useHALPixelFormatBGRA8888) {
+        return createOrObtain(xServer, drawable, cpuAccess, useHALPixelFormatBGRA8888, false);
+    }
+
+    public static GPUImage createOrObtain(XServer xServer, Drawable drawable, boolean cpuAccess, boolean useHALPixelFormatBGRA8888, boolean linear) {
         final Texture texture = drawable.getTexture();
         if (!(texture instanceof GPUImage)) {
             xServer.getRenderer().xServerView.queueEvent(texture::destroy);
-            GPUImage gpuImage = new GPUImage(drawable, cpuAccess, useHALPixelFormatBGRA8888);
+            GPUImage gpuImage = new GPUImage(drawable, cpuAccess, useHALPixelFormatBGRA8888, linear);
             drawable.setTexture(gpuImage);
             return gpuImage;
         }
@@ -97,6 +113,8 @@ public class GPUImage extends Texture {
     }
 
     private native long createHardwareBuffer(short width, short height, boolean cpuAccess, boolean useHALPixelFormatBGRA8888);
+
+    private native long createLinearHardwareBuffer(short width, short height, boolean useHALPixelFormatBGRA8888);
 
     private native void destroyHardwareBuffer(long hardwareBufferPtr, boolean locked);
 

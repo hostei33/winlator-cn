@@ -590,7 +590,8 @@ ShaderInspector* ShaderInspector_create(VkContext* context, VkPhysicalDevice phy
     shaderInspector->checkClipDistance = supportedFeatures->shaderClipDistance == VK_FALSE;
     shaderInspector->convertFormatScaled = true;
 
-    bool isMaliDevice = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY;
+    bool isMaliDevice = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY
+        || context->driverID == VK_DRIVER_ID_MESA_PANVK;
     bool isDXVKEngine = context->engineID == VK_ENGINE_ID_DXVK;
 
     shaderInspector->removeImageBoundCheck = isMaliDevice && isDXVKEngine;

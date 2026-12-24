@@ -182,6 +182,7 @@ static bool createDecodeBuffer(TextureDecoder* textureDecoder, uint32_t dataSize
     allocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocateInfo.allocationSize = textureDecoder->bufferSize = memReqs.size;
     allocateInfo.memoryTypeIndex = getMemoryTypeIndex(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (allocateInfo.memoryTypeIndex == MEMORY_TYPE_INDEX_INVALID) goto error;
 
     VkDeviceMemory memory;
     result = vulkanWrapper.vkAllocateMemory(textureDecoder->device, &allocateInfo, NULL, &memory);

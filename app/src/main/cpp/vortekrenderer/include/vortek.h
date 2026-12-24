@@ -133,6 +133,8 @@ typedef struct JMethods {
     jmethodID getWindowHeight;
     jmethodID getWindowHardwareBuffer;
     jmethodID updateWindowContent;
+    jmethodID resizeWindow;
+    jmethodID getPresentIntervalMs;
 } JMethods;
 
 #else // VT_SERVER

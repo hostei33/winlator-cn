@@ -59,26 +59,55 @@ AHardwareBuffer* createHardwareBuffer(int width, int height, bool cpuAccess, boo
     return hardwareBuffer;
 }
 
+// Requesting CPU access makes gralloc allocate an uncompressed (linear for
+// PanVK purposes) buffer that the GL compositor can sample through an
+// EGLImage and PanVK can import without decoding vendor compression metadata.
+static AHardwareBuffer* createLinearHardwareBuffer(int width, int height, bool useHALPixelFormatBGRA8888) {
+    AHardwareBuffer_Desc buffDesc = {0};
+    buffDesc.width = width;
+    buffDesc.height = height;
+    buffDesc.layers = 1;
+    buffDesc.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT
+                   | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN
+                   | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    buffDesc.format = useHALPixelFormatBGRA8888 ? HAL_PIXEL_FORMAT_BGRA_8888 : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+
+    AHardwareBuffer* hardwareBuffer = NULL;
+    AHardwareBuffer_allocate(&buffDesc, &hardwareBuffer);
+
+    return hardwareBuffer;
+}
+
+static jlong attachHardwareBuffer(JNIEnv *env, jobject obj, AHardwareBuffer* hardwareBuffer) {
+    if (!hardwareBuffer) return 0;
+
+    jclass cls = (*env)->GetObjectClass(env, obj);
+
+    AHardwareBuffer_Desc buffDesc = {0};
+    AHardwareBuffer_describe(hardwareBuffer, &buffDesc);
+
+    jmethodID setStride = (*env)->GetMethodID(env, cls, "setStride", "(S)V");
+    (*env)->CallVoidMethod(env, obj, setStride, (jshort)buffDesc.stride);
+
+    int fd = AHardwareBuffer_getFd(hardwareBuffer);
+    if (fd != -1) {
+        jmethodID setNativeHandle = (*env)->GetMethodID(env, cls, "setNativeHandle", "(I)V");
+        (*env)->CallVoidMethod(env, obj, setNativeHandle, fd);
+    }
+
+    return (jlong)hardwareBuffer;
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_winlator_renderer_GPUImage_createHardwareBuffer(JNIEnv *env, jclass obj, jshort width,
                                                          jshort height, jboolean cpuAccess, jboolean useHALPixelFormatBGRA8888) {
-    AHardwareBuffer* hardwareBuffer = createHardwareBuffer(width, height, cpuAccess, useHALPixelFormatBGRA8888);
-    if (hardwareBuffer) {
-        jclass cls = (*env)->GetObjectClass(env, obj);
+    return attachHardwareBuffer(env, obj, createHardwareBuffer(width, height, cpuAccess, useHALPixelFormatBGRA8888));
+}
 
-        AHardwareBuffer_Desc buffDesc = {0};
-        AHardwareBuffer_describe(hardwareBuffer, &buffDesc);
-
-        jmethodID setStride = (*env)->GetMethodID(env, cls, "setStride", "(S)V");
-        (*env)->CallVoidMethod(env, obj, setStride, (jshort)buffDesc.stride);
-
-        int fd = AHardwareBuffer_getFd(hardwareBuffer);
-        if (fd != -1) {
-            jmethodID setNativeHandle = (*env)->GetMethodID(env, cls, "setNativeHandle", "(I)V");
-            (*env)->CallVoidMethod(env, obj, setNativeHandle, fd);
-        }
-    }
-    return (jlong)hardwareBuffer;
+JNIEXPORT jlong JNICALL
+Java_com_winlator_renderer_GPUImage_createLinearHardwareBuffer(JNIEnv *env, jclass obj, jshort width,
+                                                               jshort height, jboolean useHALPixelFormatBGRA8888) {
+    return attachHardwareBuffer(env, obj, createLinearHardwareBuffer(width, height, useHALPixelFormatBGRA8888));
 }
 
 JNIEXPORT jlong JNICALL
