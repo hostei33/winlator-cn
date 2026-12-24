@@ -634,4 +634,6 @@
     <string name="panvk_trace">驱动跟踪（输出 PanVK 调试日志）</string>
     <string name="panvk_atom_stride">Exynos 原子步长（PANVK_ATOM_STRIDE=56）</string>
     <string name="panvk_atom_stride_hint">三星 Exynos 2100/1380（Mali-G78/G68）设备必须开启以修复黑屏，其他 GPU 请保持关闭。</string>
+    <string name="mouse_acceleration">鼠标加速</string>
+    <string name="acceleration_amount">加速幅度</string>
 </resources>

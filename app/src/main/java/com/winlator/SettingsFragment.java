@@ -70,6 +70,7 @@ import org.json.JSONException;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -84,6 +85,7 @@ public class SettingsFragment extends Fragment {
     // 用户开启"后台保护"但尚未加入电池优化白名单时置位，
     // 用于从系统设置页返回后复查：未获豁免则撤销勾选
     private boolean pendingBatteryExemption = false;
+    private Runnable refreshWineVersionSpinner;
 
     @Override
     public void onResume() {
@@ -156,6 +158,12 @@ public class SettingsFragment extends Fragment {
 
         final CheckBox cbCapturePointerOnExternalMouse = view.findViewById(R.id.CBCapturePointerOnExternalMouse);
         cbCapturePointerOnExternalMouse.setChecked(preferences.getBoolean("capture_pointer_on_external_mouse", false));
+
+        final CheckBox cbMouseAcceleration = view.findViewById(R.id.CBMouseAcceleration);
+        cbMouseAcceleration.setChecked(preferences.getBoolean("mouse_acceleration", false));
+
+        final SeekBar sbMouseAccelerationAmount = view.findViewById(R.id.SBMouseAccelerationAmount);
+        sbMouseAccelerationAmount.setValue(preferences.getFloat("mouse_acceleration_amount", 1.5f));
 
         final CheckBox cbOpenAndroidBrowserFromWine = view.findViewById(R.id.CBOpenAndroidBrowserFromWine);
         cbOpenAndroidBrowserFromWine.setChecked(preferences.getBoolean("open_android_browser_from_wine", true));
@@ -273,7 +281,8 @@ public class SettingsFragment extends Fragment {
         loadGamepadModelSpinner(sGamepadModel);
 
         final Spinner sWineVersion = view.findViewById(R.id.SWineVersion);
-        loadWineVersionSpinner(view, sWineVersion);
+        refreshWineVersionSpinner = () -> loadWineVersionSpinner(view, sWineVersion);
+        refreshWineVersionSpinner.run();
 
         final Spinner sLanguage = view.findViewById(R.id.SLanguage);
         sLanguage.setSelection(LocaleHelper.getLocaleIndex(context));
@@ -285,15 +294,13 @@ public class SettingsFragment extends Fragment {
 
         loadGamepadPlayerConfigs(view);
 
-        if (MainActivity.DEBUG_MODE) {
-            view.findViewById(R.id.LLWineInstallation).setVisibility(View.VISIBLE);
-        }
-
         view.findViewById(R.id.BTConfirm).setOnClickListener((v) -> {
             SharedPreferences.Editor editor = preferences.edit();
             editor.putString("soundfont", sSoundFont.getSelectedItem().toString());
             editor.putString("box64_preset", Box64PresetManager.getSpinnerSelectedId(sBox64Preset));
             editor.putBoolean("capture_pointer_on_external_mouse", cbCapturePointerOnExternalMouse.isChecked());
+            editor.putBoolean("mouse_acceleration", cbMouseAcceleration.isChecked());
+            editor.putFloat("mouse_acceleration_amount", sbMouseAccelerationAmount.getValue());
             editor.putFloat("cursor_speed", sbCursorSpeed.getValue() / 100.0f);
             editor.putFloat("cursor_scale", sbCursorSize.getValue() / 100.0f);
             editor.putInt("cursor_color", cpvCursorColor.getColor());
@@ -414,7 +421,7 @@ public class SettingsFragment extends Fragment {
         });
     }
 
-    private void removeInstalledWine(WineInfo wineInfo, Runnable onSuccess) {
+    private void removeInstalledWine(WineInfo wineInfo) {
         final Activity activity = getActivity();
         ContainerManager manager = new ContainerManager(activity);
 
@@ -439,8 +446,11 @@ public class SettingsFragment extends Fragment {
         Executors.newSingleThreadExecutor().execute(() -> {
             FileUtils.delete(wineDir);
             FileUtils.delete(containerPatternFile);
-            preloaderDialog.closeOnUiThread();
-            if (onSuccess != null) activity.runOnUiThread(onSuccess);
+
+            activity.runOnUiThread(() -> {
+                preloaderDialog.close();
+                refreshWineVersionSpinner.run();
+            });
         });
     }
 
@@ -454,7 +464,7 @@ public class SettingsFragment extends Fragment {
             WineInfo wineInfo = wineInfos.get(sWineVersion.getSelectedItemPosition());
             if (wineInfo != WineInfo.MAIN_WINE_INFO) {
                 ContentDialog.confirm(getContext(), R.string.do_you_want_to_remove_this_wine_version, () -> {
-                    removeInstalledWine(wineInfo, () -> loadWineVersionSpinner(view, sWineVersion));
+                    removeInstalledWine(wineInfo);
                 });
             }
         });
@@ -490,19 +500,34 @@ public class SettingsFragment extends Fragment {
     }
 
     private void installWine(final WineInfo wineInfo) {
-        Context context = getContext();
-        File installedWineDir = RootFS.find(context).getInstalledWineDir();
+        final Activity activity = getActivity();
+        File installedWineDir = RootFS.find(activity).getInstalledWineDir();
 
-        File wineDir = new File(installedWineDir, wineInfo.identifier());
-        if (wineDir.isDirectory()) {
-            AppUtils.showToast(context, R.string.unable_to_install_wine);
-            return;
+        if (wineInfo.generateWineprefix) {
+            File wineDir = new File(installedWineDir, wineInfo.identifier());
+            if (wineDir.isDirectory()) {
+                AppUtils.showToast(activity, R.string.unable_to_install_wine);
+                return;
+            }
+
+            Intent intent = new Intent(activity, XServerDisplayActivity.class);
+            intent.putExtra("generate_wineprefix", true);
+            intent.putExtra("wine_info", wineInfo);
+            activity.startActivity(intent);
         }
+        else {
+            preloaderDialog.show(R.string.finishing_installation);
+            Executors.newSingleThreadExecutor().execute(() -> {
+                File wineDir = new File(installedWineDir, "/preinstall/wine/.");
+                FileUtils.copy(wineDir, installedWineDir, (file) -> FileUtils.chmod(file, 0771));
+                FileUtils.delete(new File(installedWineDir, "/preinstall"));
 
-        Intent intent = new Intent(context, XServerDisplayActivity.class);
-        intent.putExtra("generate_wineprefix", true);
-        intent.putExtra("wine_info", wineInfo);
-        context.startActivity(intent);
+                activity.runOnUiThread(() -> {
+                    preloaderDialog.close();
+                    refreshWineVersionSpinner.run();
+                });
+            });
+        }
     }
 
     private void showWineInstallDialog(final WineInfo wineInfo) {
@@ -514,7 +539,7 @@ public class SettingsFragment extends Fragment {
         dialog.setIcon(R.drawable.icon_wine);
 
         EditText etVersion = dialog.findViewById(R.id.ETVersion);
-        etVersion.setText("Wine "+wineInfo.version+(wineInfo.subversion != null ? " ("+wineInfo.subversion+")" : ""));
+        etVersion.setText(wineInfo.toString());
 
         final EditText etSize = dialog.findViewById(R.id.ETSize);
         final AtomicLong totalSizeRef = new AtomicLong();
@@ -578,9 +603,29 @@ public class SettingsFragment extends Fragment {
     public static void resetPreferenceVersions(AppCompatActivity activity) {
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(activity);
         SharedPreferences.Editor editor = preferences.edit();
+        String box64Version = preferences.getString("box64_version", DefaultVersion.BOX64);
+        if (!isRunnableBox64(box64Version, activity)) {
+            editor.putString("box64_version", DefaultVersion.BOX64);
+        }
         editor.remove("current_box64_version");
         editor.remove("current_graphics_driver");
         editor.apply();
+    }
+
+    private static boolean isRunnableBox64(String version, Context context) {
+        List<String> builtinNames = GeneralComponents.getBuiltinComponentNames(GeneralComponents.Type.BOX64);
+        List<String> installedNames = GeneralComponents.getInstalledComponentNames(GeneralComponents.Type.BOX64, context);
+        return isKnownBox64Version(version, builtinNames, installedNames);
+    }
+
+    static boolean isKnownBox64Version(String version, List<String> builtinNames, List<String> installedNames) {
+        for (String name : builtinNames) {
+            if (name.equalsIgnoreCase(version)) return true;
+        }
+        for (String name : installedNames) {
+            if (StringUtils.parseIdentifier(name).equals(version)) return true;
+        }
+        return false;
     }
 
     private void loadMIDIInputDeviceSpinner(final Spinner sMIDIInputDevice, final String selectedValue) {

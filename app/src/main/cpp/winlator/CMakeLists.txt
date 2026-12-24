@@ -10,7 +10,6 @@ add_library(winlator SHARED
             src/drawable.c
             src/gpu_image.c
             src/gpu_helper.c
-            src/jni_onload.c
             src/crash_handler.c
             src/sysvshared_memory.c
             src/xconnector_epoll.c
@@ -18,7 +17,8 @@ add_library(winlator SHARED
             src/xoutput_stream.c
             src/arrays.c
             src/ring_buffer.c
-            src/wine_registry_editor.c)
+            src/wine_registry_editor.c
+            src/jni_registration.c)
 
 target_link_libraries(winlator
                       log

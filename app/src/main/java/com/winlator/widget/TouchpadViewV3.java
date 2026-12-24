@@ -42,6 +42,8 @@ public class TouchpadViewV3 extends View implements View.OnCapturedPointerListen
     private final Finger[] fingers = new Finger[MAX_FINGERS];
     private byte numFingers = 0;
     private float sensitivity = 1.0f;
+    private boolean mouseAcceleration = false;
+    private float mouseAccelerationAmount = CURSOR_ACCELERATION;
     private boolean pointerButtonLeftEnabled = true;
     private boolean pointerButtonRightEnabled = true;
     private boolean moveCursorToTouchpoint = false;
@@ -647,6 +649,8 @@ public class TouchpadViewV3 extends View implements View.OnCapturedPointerListen
     }
 
     public void setSensitivity(float s) { sensitivity = s; }
+    public void setMouseAcceleration(boolean b) { mouseAcceleration = b; }
+    public void setMouseAccelerationAmount(float v) { mouseAccelerationAmount = v; }
     public void setPointerButtonLeftEnabled(boolean b) { pointerButtonLeftEnabled = b; }
     public void setPointerButtonRightEnabled(boolean b) { pointerButtonRightEnabled = b; }
     public void setFourFingersTapCallback(Runnable r) { fourFingersTapCallback = r; }
@@ -713,10 +717,16 @@ public class TouchpadViewV3 extends View implements View.OnCapturedPointerListen
     @Override
     public boolean onCapturedPointer(View view, MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_MOVE) {
-            float dx = event.getX() * sensitivity;
-            if (Math.abs(dx) > CURSOR_ACCELERATION_THRESHOLD) dx *= CURSOR_ACCELERATION;
-            float dy = event.getY() * sensitivity;
-            if (Math.abs(dy) > CURSOR_ACCELERATION_THRESHOLD) dy *= CURSOR_ACCELERATION;
+            float dx = event.getX();
+            for (int i = 0; i < event.getHistorySize(); i++) dx += event.getHistoricalX(i);
+            dx *= sensitivity;
+            if (mouseAcceleration && Math.abs(dx) > CURSOR_ACCELERATION_THRESHOLD) dx *= mouseAccelerationAmount;
+
+            float dy = event.getY();
+            for (int i = 0; i < event.getHistorySize(); i++) dy += event.getHistoricalY(i);
+            dy *= sensitivity;
+            if (mouseAcceleration && Math.abs(dy) > CURSOR_ACCELERATION_THRESHOLD) dy *= mouseAccelerationAmount;
+
             xServer.injectPointerMoveDelta(Mathf.roundPoint(dx), Mathf.roundPoint(dy));
             return true;
         } else {

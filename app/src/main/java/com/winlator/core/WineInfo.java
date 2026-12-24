@@ -16,11 +16,13 @@ public class WineInfo implements Parcelable {
     public static final String MAIN_WINE_VERSION = "10.10";
     public static final WineInfo MAIN_WINE_INFO = new WineInfo(MAIN_WINE_VERSION);
     private static final Pattern pattern = Pattern.compile("^(wine|proton)-([0-9.]+)(?:-([0-9.]+))?(?:-(x86|x86_64|arm64ec|x86_64-))?(?:-)?$");
+    private static final Pattern versionLinePattern = Pattern.compile("^\\s*(wine|proton)-([0-9.]+)(?:-([0-9.]+))?", Pattern.CASE_INSENSITIVE);
     public final String prefix;
     public final String version;
     public final String subversion;
     public final String path;
     public final String arch;
+    public boolean generateWineprefix = false;
 
     public WineInfo(String version) {
         this.prefix = "wine";
@@ -52,6 +54,12 @@ public class WineInfo implements Parcelable {
 
     public String fullVersion() {
         return version+(subversion != null ? "-"+subversion : "")+(arch != null ? "-"+arch : "");
+    }
+
+    public String loaderName() {
+        if (this == MAIN_WINE_INFO || path == null) return "wine";
+        File wineBin64 = new File(path, "bin/wine64");
+        return wineBin64.isFile() ? "wine64" : "wine";
     }
 
     @NonNull
@@ -94,6 +102,24 @@ public class WineInfo implements Parcelable {
             return new WineInfo(matcher.group(1), matcher.group(2), matcher.group(3), path, matcher.group(4));
         }
         else return MAIN_WINE_INFO;
+    }
+
+    public static WineInfo fromIdentifier(String identifier, String path) {
+        if (identifier == null) return null;
+
+        String trimmed = identifier.trim();
+        Matcher matcher = pattern.matcher(trimmed);
+        if (matcher.find()) {
+            return new WineInfo(matcher.group(1), matcher.group(2), matcher.group(3), path, matcher.group(4));
+        }
+
+        // wine --version 的输出可能带发行版后缀（如 "wine-10.10 (Ubuntu ...)"），
+        // 完整匹配失败时按开头解析版本，避免安装检测返回 null。
+        Matcher loose = versionLinePattern.matcher(identifier);
+        if (loose.find()) {
+            return new WineInfo(loose.group(1).toLowerCase(), loose.group(2), loose.group(3), path, null);
+        }
+        return null;
     }
 
     public static boolean isMainWineVersion(String wineVersion) {

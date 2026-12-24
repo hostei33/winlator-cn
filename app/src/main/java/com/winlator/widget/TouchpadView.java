@@ -24,6 +24,8 @@ public class TouchpadView extends FrameLayout {
     private View impl;
 
     private float sensitivity = 1.0f;
+    private boolean mouseAcceleration = false;
+    private float mouseAccelerationAmount = CURSOR_ACCELERATION;
     private boolean pointerButtonLeftEnabled = true;
     private boolean pointerButtonRightEnabled = true;
     private boolean moveCursorToTouchpoint = false;
@@ -63,6 +65,8 @@ public class TouchpadView extends FrameLayout {
         if (impl instanceof TouchpadViewV1) {
             TouchpadViewV1 v1 = (TouchpadViewV1) impl;
             v1.setSensitivity(sensitivity);
+            v1.setMouseAcceleration(mouseAcceleration);
+            v1.setMouseAccelerationAmount(mouseAccelerationAmount);
             v1.setPointerButtonLeftEnabled(pointerButtonLeftEnabled);
             v1.setPointerButtonRightEnabled(pointerButtonRightEnabled);
             v1.setMoveCursorToTouchpoint(moveCursorToTouchpoint);
@@ -77,6 +81,8 @@ public class TouchpadView extends FrameLayout {
         } else if (impl instanceof TouchpadViewV2) {
             TouchpadViewV2 v2 = (TouchpadViewV2) impl;
             v2.setSensitivity(sensitivity);
+            v2.setMouseAcceleration(mouseAcceleration);
+            v2.setMouseAccelerationAmount(mouseAccelerationAmount);
             v2.setPointerButtonLeftEnabled(pointerButtonLeftEnabled);
             v2.setPointerButtonRightEnabled(pointerButtonRightEnabled);
             v2.setMoveCursorToTouchpoint(moveCursorToTouchpoint);
@@ -91,6 +97,8 @@ public class TouchpadView extends FrameLayout {
         } else if (impl instanceof TouchpadViewV3) {
             TouchpadViewV3 v3 = (TouchpadViewV3) impl;
             v3.setSensitivity(sensitivity);
+            v3.setMouseAcceleration(mouseAcceleration);
+            v3.setMouseAccelerationAmount(mouseAccelerationAmount);
             v3.setPointerButtonLeftEnabled(pointerButtonLeftEnabled);
             v3.setPointerButtonRightEnabled(pointerButtonRightEnabled);
             v3.setMoveCursorToTouchpoint(moveCursorToTouchpoint);
@@ -134,6 +142,28 @@ public class TouchpadView extends FrameLayout {
             ((TouchpadViewV2) impl).setSensitivity(sensitivity);
         } else if (impl instanceof TouchpadViewV3) {
             ((TouchpadViewV3) impl).setSensitivity(sensitivity);
+        }
+    }
+
+    public void setMouseAcceleration(boolean mouseAcceleration) {
+        this.mouseAcceleration = mouseAcceleration;
+        if (impl instanceof TouchpadViewV1) {
+            ((TouchpadViewV1) impl).setMouseAcceleration(mouseAcceleration);
+        } else if (impl instanceof TouchpadViewV2) {
+            ((TouchpadViewV2) impl).setMouseAcceleration(mouseAcceleration);
+        } else if (impl instanceof TouchpadViewV3) {
+            ((TouchpadViewV3) impl).setMouseAcceleration(mouseAcceleration);
+        }
+    }
+
+    public void setMouseAccelerationAmount(float mouseAccelerationAmount) {
+        this.mouseAccelerationAmount = mouseAccelerationAmount;
+        if (impl instanceof TouchpadViewV1) {
+            ((TouchpadViewV1) impl).setMouseAccelerationAmount(mouseAccelerationAmount);
+        } else if (impl instanceof TouchpadViewV2) {
+            ((TouchpadViewV2) impl).setMouseAccelerationAmount(mouseAccelerationAmount);
+        } else if (impl instanceof TouchpadViewV3) {
+            ((TouchpadViewV3) impl).setMouseAccelerationAmount(mouseAccelerationAmount);
         }
     }
 

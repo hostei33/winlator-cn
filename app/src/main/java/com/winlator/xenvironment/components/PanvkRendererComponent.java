@@ -46,10 +46,7 @@ public class PanvkRendererComponent extends VortekRendererComponent {
                 // builds its own Options instead of delegating to the base
                 // one, and silently dropping them made the Vortek/PanVK
                 // dialog settings ineffective in PanVK mode.
-                String exposedDeviceExtensions = config.get("exposedDeviceExtensions", "all");
-                if (!exposedDeviceExtensions.isEmpty() && !exposedDeviceExtensions.equals("all")) {
-                    options.exposedDeviceExtensions = exposedDeviceExtensions.split("[:|]");
-                }
+                options.exposedDeviceExtensions = Options.parseExposedDeviceExtensions(config);
                 String vkMaxVersion = config.get("vkMaxVersion", VortekConfigDialog.DEFAULT_VK_MAX_VERSION);
                 if (!vkMaxVersion.equals(VortekConfigDialog.DEFAULT_VK_MAX_VERSION)) {
                     String[] parts = vkMaxVersion.split("\\.");
