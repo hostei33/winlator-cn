@@ -201,10 +201,12 @@ public class Drawable extends XResource {
     }
 
     public void forceUpdate() {
-        if (!offscreenStorage || useSharedData) {
-            texture.setNeedsUpdate(true);
-            if (onDrawListener != null) onDrawListener.run();
-        }
+        // 被 XComposite redirect 的窗口（offscreenStorage=true）在 childDrawable 路径下
+        // 仍由 renderWindowDrawable 递归上传纹理，2D 绘制后必须置 needsUpdate 并触发重绘，
+        // 否则 updateFromDrawable 永远跳过上传，窗口内容黑屏（gladio 窗口化模式的
+        // GDI/X11 2D present 正是这条路径；窗口本身不会调用 createPixmap 设置 useSharedData）。
+        texture.setNeedsUpdate(true);
+        if (onDrawListener != null) onDrawListener.run();
     }
 
     public boolean isUseSharedData() {
