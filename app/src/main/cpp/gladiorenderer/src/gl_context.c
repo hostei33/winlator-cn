@@ -199,6 +199,11 @@ static void swapDisplayBuffers(GLContext* context, int drawableId) {
         destroyDisplayBufAttachment(context);
         setCurrentRenderWindow(context, drawableId);
     }
+
+    // 出口自愈：任何内部路径（含 FAILED 重建）若把 READ 槽改成了非入口值，
+    // 一律恢复为客户端入口时的绑定，保证与客户端(wined3d)的状态缓存一致。
+    if (currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)] != readFramebuffer)
+        GLFramebuffer_bind(GL_READ_FRAMEBUFFER, readFramebuffer);
 }
 
 void presentIfFrontBufferBound(GLContext* context) {

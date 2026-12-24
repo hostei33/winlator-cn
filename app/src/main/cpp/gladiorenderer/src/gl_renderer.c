@@ -893,7 +893,10 @@ int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void*
             setParamInt(params, type, renderer->state.fog.mode);
             break;
         case GL_CONTEXT_PROFILE_MASK:
-            setParamInt(params, type, (GL_CONTEXT_CORE_PROFILE_BIT | GL_CONTEXT_COMPATIBILITY_PROFILE_BIT));
+            /* wined3d 依据 GL_CONTEXT_PROFILE_MASK 判断 core/legacy 上下文：返回含 CORE 位会让它按
+               core profile 走 glGetStringi 逐条枚举扩展（gladio 未实现 glGetStringi），导致扩展解析
+               不到、feature level 判定失败；返回 0 让 wined3d 走 legacy 路径用 glGetString(GL_EXTENSIONS)。 */
+            setParamInt(params, type, 0);
             break;
         case GL_SHADE_MODEL:
             setParamInt(params, type, renderer->state.shadeModel);
@@ -1353,7 +1356,7 @@ void* GLRenderer_getTexImage(GLRenderer* renderer, GLenum target, GLint level, G
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, texture->id, 0);
 
     void* pixels = malloc(*imageSize);
-    GLRenderer_readPixels(renderer, 0, 0, texture->width, texture->height, format, type, pixels);
+    GLRenderer_readPixels(renderer, 0, 0, texture->width, texture->height, format, type, pixels, false);
 
     glBindFramebuffer(GL_FRAMEBUFFER, renderer->clientState.framebuffer[indexOfGLTarget(GL_FRAMEBUFFER)]);
     glDeleteFramebuffers(1, &framebuffer);
@@ -1449,12 +1452,15 @@ void GLRenderer_resetFrameCount(GLRenderer* renderer) {
     renderer->frameCount = 0;
 }
 
-void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels) {
+void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels, bool allowCache) {
     int srcDataSize = width * height * 4;
     GLuint framebuffer = renderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)];
     GLBuffer* pixelPackBuffer = GLBuffer_getBound(GL_PIXEL_PACK_BUFFER);
     PixelReadCache* pixelReadCache = renderer->pixelReadCache;
-    if (pixelReadCache && pixelReadCache->valid && !pixelPackBuffer && x == 0 && y == 0 &&
+    /* 缓存 key（framebuffer 槽位 + 尺寸 + 帧号）只对“读当前绑定的 READ framebuffer”成立。
+       getTexImage 读任意纹理时用自建临时 FBO 且绕过 clientState，槽位不变、临时 FBO id 又会
+       因 glDeleteFramebuffers 回收反复复用，会与其他纹理回读误命中/污染缓存，故它传 allowCache=false。 */
+    if (allowCache && pixelReadCache && pixelReadCache->valid && !pixelPackBuffer && x == 0 && y == 0 &&
                           pixelReadCache->dataSize == srcDataSize &&
                           pixelReadCache->format == format &&
                           pixelReadCache->type == type &&
@@ -1470,7 +1476,7 @@ void GLRenderer_readPixels(GLRenderer* renderer, GLint x, GLint y, GLsizei width
     char* srcData = convert ? malloc(srcDataSize) : pixels;
     glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, srcData);
 
-    bool cacheResult = x == 0 && y == 0 && width <= 256 && height <= 256 && !convert && !pixelPackBuffer;
+    bool cacheResult = allowCache && x == 0 && y == 0 && width <= 256 && height <= 256 && !convert && !pixelPackBuffer;
     if (!cacheResult) freePixelReadCache(renderer);
 
     if (pixelPackBuffer) {
