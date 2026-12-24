@@ -608,10 +608,14 @@ static void iterateASMCodeLines(ArrayMap* instructionMap, ASMSource* asmSource, 
                         ArrayBuffer_putString(shaderCode, "%s = vec4(1.0, max(%s.x, 0.0), step(0.0, %s.x) * pow(max(%s.y, 0.0), clamp(%s.w, -128.0, 128.0)), 1.0);\n", dst, src[0], src[0], src[0], src[0]);
                         break;
                     case INST_LOG:
-                        ArrayBuffer_putString(shaderCode, "%s = vec4(pow(2.0, floor(log2(abs(%s.x)))), fract(log2(abs(%s.x))), log2(abs(%s.x)), 1.0);\n", dst, src[0], src[0], src[0]);
+                        // ARB LOG: (floor(log2|s|), |s| / 2^floor(log2|s|), log2|s|, 1)
+                        // 其中 |s| / 2^floor(log2|s|) == exp2(fract(log2|s|))。
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(floor(log2(abs(%s.x))), exp2(fract(log2(abs(%s.x)))), log2(abs(%s.x)), 1.0);\n", dst, src[0], src[0], src[0]);
                         break;
                     case INST_LRP:
-                        ArrayBuffer_putString(shaderCode, "%s = mix(%s, %s, %s)%s;\n", dst, src[0], src[1], src[2], dstMask);
+                        // ARB LRP: dst = src0 * src2 + src1 * (1 - src2)
+                        // GLSL mix(x, y, a) = x * (1 - a) + y * a，所以 x=src1, y=src0。
+                        ArrayBuffer_putString(shaderCode, "%s = mix(%s, %s, %s)%s;\n", dst, src[1], src[0], src[2], dstMask);
                         break;
                     case INST_MAD:
                         ArrayBuffer_putString(shaderCode, "%s = (%s * %s + %s)%s;\n", dst, src[0], src[1], src[2], dstMask);
@@ -641,13 +645,13 @@ static void iterateASMCodeLines(ArrayMap* instructionMap, ASMSource* asmSource, 
                         ArrayBuffer_putString(shaderCode, "%s = vec4(cos(%s.x), sin(%s.x), 0.0, 0.0);\n", dst, src[0], src[0]);
                         break;
                     case INST_SGE:
-                        ArrayBuffer_putString(shaderCode, "%s = vec4(greaterThanEqual(%s, %s))%s;\n", dst, src[0], src[0], dstMask);
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(greaterThanEqual(%s, %s))%s;\n", dst, src[0], src[1], dstMask);
                         break;
                     case INST_SIN:
                         APPEND_SCALAR_OP("sin");
                         break;
                     case INST_SLT:
-                        ArrayBuffer_putString(shaderCode, "%s = vec4(lessThan(%s, %s))%s;\n", dst, src[0], src[0], dstMask);
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(lessThan(%s, %s))%s;\n", dst, src[0], src[1], dstMask);
                         break;
                     case INST_SUB:
                         APPEND_ARITH_OP('-');

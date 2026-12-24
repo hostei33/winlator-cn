@@ -894,8 +894,9 @@ int GLRenderer_getParamsv(GLRenderer* renderer, GLenum pname, GLenum type, void*
             break;
         case GL_CONTEXT_PROFILE_MASK:
             /* wined3d 依据 GL_CONTEXT_PROFILE_MASK 判断 core/legacy 上下文：返回含 CORE 位会让它按
-               core profile 走 glGetStringi 逐条枚举扩展（gladio 未实现 glGetStringi），导致扩展解析
-               不到、feature level 判定失败；返回 0 让 wined3d 走 legacy 路径用 glGetString(GL_EXTENSIONS)。 */
+               core profile 语义初始化并走 glGetStringi 路径；Gladio 是兼容固定管线的 GLES 包装层
+               （不是真正的 core profile），旧游戏需要 legacy 路径，因此固定返回 0，让 wined3d
+               走 legacy 语义并通过 glGetString(GL_EXTENSIONS) 解析扩展。 */
             setParamInt(params, type, 0);
             break;
         case GL_SHADE_MODEL:
@@ -1349,6 +1350,9 @@ void* GLRenderer_getTexImage(GLRenderer* renderer, GLenum target, GLint level, G
     *imageSize = texture ? computeTexImageDataSize(format, type, texture->width, texture->height, 1) : 0;
     if (*imageSize == 0) return NULL;
 
+    GLuint savedReadFB = renderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)];
+    GLuint savedDrawFB = renderer->clientState.framebuffer[indexOfGLTarget(GL_DRAW_FRAMEBUFFER)];
+
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -1358,7 +1362,10 @@ void* GLRenderer_getTexImage(GLRenderer* renderer, GLenum target, GLint level, G
     void* pixels = malloc(*imageSize);
     GLRenderer_readPixels(renderer, 0, 0, texture->width, texture->height, format, type, pixels, false);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, renderer->clientState.framebuffer[indexOfGLTarget(GL_FRAMEBUFFER)]);
+    // 临时 FBO 是直接绕过 clientState 绑定的真实 GL 对象；恢复时必须走 GLFramebuffer_bind，
+    // 让 0 正确映射到 displayBuffer 并同步 READ/DRAW 槽，不能直接 glBindFramebuffer(clientState 值)。
+    GLFramebuffer_bind(GL_READ_FRAMEBUFFER, savedReadFB);
+    GLFramebuffer_bind(GL_DRAW_FRAMEBUFFER, savedDrawFB);
     glDeleteFramebuffers(1, &framebuffer);
     return pixels;
 }
