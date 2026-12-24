@@ -47,12 +47,8 @@ public class PanvkRendererComponent extends VortekRendererComponent {
                 // one, and silently dropping them made the Vortek/PanVK
                 // dialog settings ineffective in PanVK mode.
                 options.exposedDeviceExtensions = Options.parseExposedDeviceExtensions(config);
-                String vkMaxVersion = config.get("vkMaxVersion", VortekConfigDialog.DEFAULT_VK_MAX_VERSION);
-                if (!vkMaxVersion.equals(VortekConfigDialog.DEFAULT_VK_MAX_VERSION)) {
-                    String[] parts = vkMaxVersion.split("\\.");
-                    options.vkMaxVersion = com.winlator.core.GPUHelper.vkMakeVersion(
-                        Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), 128);
-                }
+                options.vkMaxVersion = VortekRendererComponent.Options.parseVkMaxVersion(
+                    config.get("vkMaxVersion", VortekConfigDialog.DEFAULT_VK_MAX_VERSION));
                 options.maxDeviceMemory = (short)config.getInt("maxDeviceMemory");
                 options.imageCacheSize = (short)config.getInt("imageCacheSize", VortekRendererComponent.IMAGE_CACHE_SIZE);
                 options.resourceMemoryType = (byte)config.getInt("resourceMemoryType");

@@ -10,6 +10,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import com.winlator.R;
+import com.winlator.container.GraphicsDrivers;
 import com.winlator.core.AppUtils;
 import com.winlator.core.GPUHelper;
 import com.winlator.core.GeneralComponents;
@@ -113,7 +114,12 @@ public class VortekConfigDialog extends ContentDialog {
         }
 
         String exposedDeviceExtensionsVal = config.get("exposedDeviceExtensions", "all");
-        if (exposedDeviceExtensionsVal.contains("|")) exposedDeviceExtensionsVal = "all";
+        if (exposedDeviceExtensionsVal.contains("|")) {
+            // Legacy configs joined extensions with "|"; render it with the
+            // current separator so the dialog shows the same selection that
+            // parseExposedDeviceExtensions() will apply at runtime.
+            exposedDeviceExtensionsVal = exposedDeviceExtensionsVal.replace('|', ':');
+        }
 
         if (exposedDeviceExtensionsVal.equals("all")) {
             mscbExposedExtensions.setSelectedItems(deviceExtensions);
@@ -154,7 +160,8 @@ public class VortekConfigDialog extends ContentDialog {
 
         updateSections.run();
 
-        AppUtils.setSpinnerSelectionFromValue(sVkMaxVersion, config.get("vkMaxVersion", DEFAULT_VK_MAX_VERSION));
+        AppUtils.setSpinnerSelectionFromValue(sVkMaxVersion,
+            normalizeVkMaxVersion(config.get("vkMaxVersion", DEFAULT_VK_MAX_VERSION)));
         AppUtils.setSpinnerSelectionFromMemorySize(sMaxDeviceMemory, config.get("maxDeviceMemory", "0"));
         AppUtils.setSpinnerSelectionFromNumber(sImageCacheSize, config.get("imageCacheSize", String.valueOf(VortekRendererComponent.IMAGE_CACHE_SIZE)));
         sResourceMemoryType.setSelection(config.getInt("resourceMemoryType"));
@@ -181,7 +188,7 @@ public class VortekConfigDialog extends ContentDialog {
             // mode) would be treated as a component reference.
             newConfig.put("adrenotoolsDriver", DRIVER_ADRENOTOOLS.equals(mode) ? selectedItem(sAdrenotoolsDriver, "") : "");
             newConfig.put("panvkDriver", DRIVER_PANVK.equals(mode) ? selectedItem(sPanvkDriver, "") : "");
-            newConfig.put("vkMaxVersion", StringUtils.parseNumber(sVkMaxVersion.getSelectedItem(), "0"));
+            newConfig.put("vkMaxVersion", selectedItem(sVkMaxVersion, DEFAULT_VK_MAX_VERSION));
             newConfig.put("maxDeviceMemory", StringUtils.parseMemorySize(sMaxDeviceMemory.getSelectedItem()));
             newConfig.put("imageCacheSize", StringUtils.parseNumber(sImageCacheSize.getSelectedItem()));
             newConfig.put("resourceMemoryType", sResourceMemoryType.getSelectedItemPosition());
@@ -212,6 +219,18 @@ public class VortekConfigDialog extends ContentDialog {
         return selected != null ? selected.toString() : fallback;
     }
 
+    /**
+     * Older builds saved the dotted version through StringUtils.parseNumber,
+     * turning "1.3" into "13". Restore the dotted form so the spinner and the
+     * renderer options agree on the selection.
+     */
+    private static String normalizeVkMaxVersion(String value) {
+        if (value != null && value.length() == 2 && value.indexOf('.') < 0) {
+            return value.substring(0, 1) + "." + value.substring(1);
+        }
+        return value;
+    }
+
     private static String currentMode(Spinner sVortekDriver, List<String> modeIds) {
         int position = sVortekDriver.getSelectedItemPosition();
         return position >= 0 && position < modeIds.size() ? modeIds.get(position) : DRIVER_SYSTEM;
@@ -230,7 +249,7 @@ public class VortekConfigDialog extends ContentDialog {
 
         String driver = config.get("adrenotoolsDriver", "");
         if (!driver.isEmpty() && !driver.equalsIgnoreCase("System")) {
-            return PanvkDriver.isPanvkDriver(context, driver) ? DRIVER_PANVK : DRIVER_ADRENOTOOLS;
+            return context != null && PanvkDriver.isPanvkDriver(context, driver) ? DRIVER_PANVK : DRIVER_ADRENOTOOLS;
         }
         return DRIVER_SYSTEM;
     }
@@ -241,7 +260,7 @@ public class VortekConfigDialog extends ContentDialog {
         String driver = config.get("panvkDriver", "");
         if (!driver.isEmpty()) return driver;
         String legacy = config.get("adrenotoolsDriver", "");
-        return PanvkDriver.isPanvkDriver(context, legacy) ? legacy : "";
+        return context != null && PanvkDriver.isPanvkDriver(context, legacy) ? legacy : "";
     }
 
     private static void selectMemorySize(Spinner spinner, String value) {
@@ -284,8 +303,8 @@ public class VortekConfigDialog extends ContentDialog {
         if (newGraphicsDriverConfig == null) newGraphicsDriverConfig = "";
         if (oldGraphicsDriverConfig.equals(newGraphicsDriverConfig)) return false;
 
-        KeyValueSet oldConfig = new KeyValueSet(oldGraphicsDriverConfig);
-        KeyValueSet newConfig = new KeyValueSet(newGraphicsDriverConfig);
+        KeyValueSet oldConfig = GraphicsDrivers.getVulkanConfig(oldGraphicsDriverConfig);
+        KeyValueSet newConfig = GraphicsDrivers.getVulkanConfig(newGraphicsDriverConfig);
         String oldMode = resolveDriverMode(context, oldConfig);
         String newMode = resolveDriverMode(context, newConfig);
         if (!oldMode.equals(newMode)) return true;
@@ -299,33 +318,4 @@ public class VortekConfigDialog extends ContentDialog {
         return false;
     }
 
-    public static boolean isRequireRestart(String oldGraphicsDriverConfig, String newGraphicsDriverConfig) {
-        if (oldGraphicsDriverConfig == null) oldGraphicsDriverConfig = "";
-        if (newGraphicsDriverConfig == null) newGraphicsDriverConfig = "";
-        if (oldGraphicsDriverConfig.equals(newGraphicsDriverConfig)) return false;
-
-        KeyValueSet oldConfig = new KeyValueSet(oldGraphicsDriverConfig);
-        KeyValueSet newConfig = new KeyValueSet(newGraphicsDriverConfig);
-        String oldMode = configMode(oldConfig);
-        String newMode = configMode(newConfig);
-        if (!oldMode.equals(newMode)) return true;
-        if (oldMode.equals(DRIVER_PANVK)) {
-            return !oldConfig.get("panvkDriver", oldConfig.get("adrenotoolsDriver", ""))
-                .equals(newConfig.get("panvkDriver", newConfig.get("adrenotoolsDriver", "")));
-        }
-        if (oldMode.equals(DRIVER_ADRENOTOOLS)) {
-            return !oldConfig.get("adrenotoolsDriver", "").equals(newConfig.get("adrenotoolsDriver", ""));
-        }
-        return false;
-    }
-
-    private static String configMode(KeyValueSet config) {
-        String mode = config.get("vortekDriver", "");
-        if (mode.equals(DRIVER_ADRENOTOOLS) || mode.equals(DRIVER_PANVK) || mode.equals(DRIVER_SYSTEM)) return mode;
-        String driver = config.get("adrenotoolsDriver", "");
-        if (driver.isEmpty() || driver.equalsIgnoreCase("System")) return DRIVER_SYSTEM;
-        // Legacy configs cannot be classified without a Context; treating
-        // them as adrenotools keeps the driver comparison below meaningful.
-        return DRIVER_ADRENOTOOLS;
-    }
 }

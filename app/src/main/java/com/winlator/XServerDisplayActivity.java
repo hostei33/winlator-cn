@@ -1106,7 +1106,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     private void restoreBuiltinDllFiles(final String... dlls) {
         File rootDir = rootFS.getRootDir();
-        File wineDir = new File(rootDir, "/opt/wine");
+        File wineDir = new File(rootDir, rootFS.getWinePath());
         File wineSystem32Dir = new File(wineDir, "/lib/wine/x86_64-windows");
         File wineSysWoW64Dir = new File(wineDir, "/lib/wine/i386-windows");
         File containerSystem32Dir = new File(rootDir, RootFS.WINEPREFIX+"/drive_c/windows/system32");

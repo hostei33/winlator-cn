@@ -9,14 +9,21 @@ import androidx.annotation.NonNull;
 import com.winlator.xenvironment.RootFS;
 
 import java.io.File;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class WineInfo implements Parcelable {
     public static final String MAIN_WINE_VERSION = "10.10";
     public static final WineInfo MAIN_WINE_INFO = new WineInfo(MAIN_WINE_VERSION);
-    private static final Pattern pattern = Pattern.compile("^(wine|proton)-([0-9.]+)(?:-([0-9.]+))?(?:-(x86|x86_64|arm64ec|x86_64-))?(?:-)?$");
-    private static final Pattern versionLinePattern = Pattern.compile("^\\s*(wine|proton)-([0-9.]+)(?:-([0-9.]+))?", Pattern.CASE_INSENSITIVE);
+    // 次级版本允许字母/数字/点（如 custom、staging、rc1），与上游一致。
+    // 负向前瞻避免把 x86_64 等架构名误当成次级版本。
+    private static final Pattern pattern = Pattern.compile(
+        "^(wine|proton)-([0-9.]+)(?:-(?!(?:x86|x86_64|arm64ec)-?$)([a-z0-9.]+))?(?:-(x86_64|x86|arm64ec))?-?$",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern versionLinePattern = Pattern.compile(
+        "^\\s*(wine|proton)-([0-9.]+)(?:-(?!(?:x86_64|x86|arm64ec)(?:\\s|$))([a-z0-9.]+))?",
+        Pattern.CASE_INSENSITIVE);
     public final String prefix;
     public final String version;
     public final String subversion;
@@ -117,7 +124,7 @@ public class WineInfo implements Parcelable {
         // 完整匹配失败时按开头解析版本，避免安装检测返回 null。
         Matcher loose = versionLinePattern.matcher(identifier);
         if (loose.find()) {
-            return new WineInfo(loose.group(1).toLowerCase(), loose.group(2), loose.group(3), path, null);
+            return new WineInfo(loose.group(1).toLowerCase(Locale.ENGLISH), loose.group(2), loose.group(3), path, null);
         }
         return null;
     }

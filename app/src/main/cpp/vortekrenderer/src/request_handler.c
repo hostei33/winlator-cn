@@ -317,6 +317,7 @@ void vt_handle_vkQueueSubmit(VkContext* context) {
     }
 
     VkResult result = vulkanWrapper.vkQueueSubmit(queue, submitCount, submits, fence);
+    if (result == VK_ERROR_DEVICE_LOST) context->status = result;
 
     if (clientWaiting) vt_send(context->clientRing, result, NULL, 0);
 }
@@ -3483,6 +3484,7 @@ void vt_handle_vkQueueSubmit2(VkContext* context) {
     }
 
     VkResult result = vulkanWrapper.vkQueueSubmit2(queue, submitCount, submits, fence);
+    if (result == VK_ERROR_DEVICE_LOST) context->status = result;
 
     if (clientWaiting) vt_send(context->clientRing, result, NULL, 0);
 }

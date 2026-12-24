@@ -59,6 +59,19 @@ public abstract class GraphicsDrivers {
         }
     }
 
+    /**
+     * Extracts the Vulkan half of a combined driver config string
+     * ("vulkanConfig|openglConfig", the format GraphicsDriverPicker exposes).
+     * A config without a separator is already the Vulkan half. Mirrors the
+     * first segment of {@link #parseConfigs}, so a trailing "|" or an OpenGL
+     * segment can never become part of the last key's value.
+     */
+    public static KeyValueSet getVulkanConfig(String graphicsDriverConfig) {
+        if (graphicsDriverConfig == null) return new KeyValueSet();
+        int separator = graphicsDriverConfig.indexOf("|");
+        return new KeyValueSet(separator != -1 ? graphicsDriverConfig.substring(0, separator) : graphicsDriverConfig);
+    }
+
     public static KeyValueSet[] parseConfigs(String graphicsDriver, String graphicsDriverConfig) {
         if (graphicsDriverConfig == null || graphicsDriverConfig.isEmpty()) return new KeyValueSet[]{new KeyValueSet(), new KeyValueSet()};
         int separator = graphicsDriverConfig.indexOf("|");

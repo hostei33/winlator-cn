@@ -5,7 +5,6 @@ import android.content.Context;
 import androidx.annotation.Keep;
 
 import com.winlator.contentdialog.VortekConfigDialog;
-import com.winlator.core.GPUHelper;
 import com.winlator.core.GeneralComponents;
 import com.winlator.core.KeyValueSet;
 import com.winlator.renderer.GPUImage;
@@ -26,7 +25,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
     private static final byte REQUEST_CODE_CREATE_CONTEXT = 1;
     private static final byte REQUEST_CODE_SEND_EXTRA_DATA = 2;
     public static final short IMAGE_CACHE_SIZE = 256;
-    public static final int VK_MAX_VERSION = GPUHelper.vkMakeVersion(1, 3, 128);
+    public static final int VK_MAX_VERSION = Options.DEFAULT_VK_MAX_VERSION;
     private final XServer xServer;
     private final UnixSocketConfig socketConfig;
     private XConnectorEpoll connector;
@@ -38,7 +37,10 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
     }
 
     public static class Options {
-        public int vkMaxVersion = VK_MAX_VERSION;
+        // Kept local so parsing remains usable in JVM unit tests, which cannot
+        // initialize GPUHelper (it loads the native winlator library).
+        static final int DEFAULT_VK_MAX_VERSION = encodeVkMaxVersion(1, 3);
+        public int vkMaxVersion = DEFAULT_VK_MAX_VERSION;
         public short maxDeviceMemory = 0;
         public short imageCacheSize = IMAGE_CACHE_SIZE;
         public byte resourceMemoryType = 0;
@@ -53,9 +55,38 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
             if (config == null) return null;
             String exposedDeviceExtensions = config.get("exposedDeviceExtensions", "all");
             if (!exposedDeviceExtensions.isEmpty() && !exposedDeviceExtensions.equals("all")) {
-                return exposedDeviceExtensions.split(":");
+                // Legacy Vortek configs stored "|" joined extension lists; keep
+                // reading them so old containers do not collapse to one bogus
+                // extension name after the colon-joined format became standard.
+                return exposedDeviceExtensions.split("[:|]");
             }
             return null;
+        }
+
+        /**
+         * Parses "major.minor" (the format the dialog stores). Also accepts the
+         * legacy "13"/"14" strings written when StringUtils.parseNumber stripped
+         * the dot, and never throws on malformed values.
+         */
+        static int parseVkMaxVersion(String value) {
+            if (value == null || value.isEmpty()) return DEFAULT_VK_MAX_VERSION;
+            String normalized = value.trim();
+            if (normalized.indexOf('.') < 0 && normalized.length() == 2) {
+                normalized = normalized.substring(0, 1) + "." + normalized.substring(1);
+            }
+            String[] parts = normalized.split("\\.");
+            try {
+                if (parts.length >= 2) {
+                    return encodeVkMaxVersion(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+                }
+            }
+            catch (NumberFormatException ignored) {
+            }
+            return DEFAULT_VK_MAX_VERSION;
+        }
+
+        private static int encodeVkMaxVersion(int major, int minor) {
+            return (major << 22) | (minor << 12) | 128;
         }
 
         public static Options fromKeyValueSet(Context context, KeyValueSet config) {
@@ -63,12 +94,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
 
             Options options = new Options();
             options.exposedDeviceExtensions = parseExposedDeviceExtensions(config);
-
-            String vkMaxVersion = config.get("vkMaxVersion", VortekConfigDialog.DEFAULT_VK_MAX_VERSION);
-            if (!vkMaxVersion.equals(VortekConfigDialog.DEFAULT_VK_MAX_VERSION)) {
-                String[] parts = vkMaxVersion.split("\\.");
-                options.vkMaxVersion = GPUHelper.vkMakeVersion(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), 128);
-            }
+            options.vkMaxVersion = parseVkMaxVersion(config.get("vkMaxVersion", VortekConfigDialog.DEFAULT_VK_MAX_VERSION));
 
             options.maxDeviceMemory = (short)config.getInt("maxDeviceMemory");
             options.imageCacheSize = (short)config.getInt("imageCacheSize", VortekRendererComponent.IMAGE_CACHE_SIZE);

@@ -694,7 +694,11 @@ static void consumePresentWaitSemaphores(XWindowSwapchain* swapchain, VkSemaphor
     swapchain->wrapper->vkEndCommandBuffer(swapchain->presentCommandBuffer);
 
     VkPipelineStageFlags waitDstStageMask[waitSemaphoreCount];
-    for (uint32_t i = 0; i < waitSemaphoreCount; i++) waitDstStageMask[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    // The submitted command buffer only contains a transfer (vkCmdCopyImage)
+    // or nothing at all, and transfer is not part of the graphics pipeline:
+    // waiting at COLOR_ATTACHMENT_OUTPUT does not block the copy, so it could
+    // read the guest image before the render finish semaphore is signaled.
+    for (uint32_t i = 0; i < waitSemaphoreCount; i++) waitDstStageMask[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 
     VkSubmitInfo submitInfo = {0};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -796,7 +800,9 @@ void XWindowSwapchain_presentImage(XWindowSwapchain* swapchain, VkContext* conte
 
     VkPipelineStageFlags waitDstStageMask[waitSemaphoreCount];
     if (waitSemaphoreCount > 0) {
-        for (int i = 0; i < waitSemaphoreCount; i++) waitDstStageMask[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        // The command buffer performs a transfer copy, not graphics work;
+        // COLOR_ATTACHMENT_OUTPUT would not synchronize vkCmdCopyImage.
+        for (int i = 0; i < waitSemaphoreCount; i++) waitDstStageMask[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         submitInfo.pWaitDstStageMask = waitDstStageMask;
     }
 

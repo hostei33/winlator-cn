@@ -338,6 +338,8 @@ public class ContainersFragment extends Fragment {
     // 从 graphicsDriverConfig 提取非内置 Adrenotools/PanVK 驱动(vortek 使用)
     private void addComponentRefsFromVortek(Context context, java.util.Map<String, java.util.LinkedHashSet<String>> components, String graphicsDriver, String graphicsDriverConfig) {
         if (graphicsDriverConfig == null || graphicsDriverConfig.isEmpty()) return;
+        String[] identifiers = GraphicsDrivers.parseIdentifiers(graphicsDriver);
+        if (identifiers.length == 0 || !identifiers[0].equals(GraphicsDrivers.VORTEK)) return;
         KeyValueSet[] configs = GraphicsDrivers.parseConfigs(graphicsDriver, graphicsDriverConfig);
         if (configs.length == 0) return;
         String mode = VortekConfigDialog.resolveDriverMode(context, configs[0]);
